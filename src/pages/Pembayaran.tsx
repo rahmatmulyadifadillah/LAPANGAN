@@ -19,9 +19,12 @@ interface PembayaranProps {
 
 export default function Pembayaran({ user, bookingId, onNavigate }: PembayaranProps) {
   const [booking, setBooking] = useState<Booking | null>(null);
+  const [existingPayment, setExistingPayment] = useState<Payment | null>(null);
   const [bankAccounts, setBankAccounts] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [copiedBank, setCopiedBank] = useState<string | null>(null);
 
   // Form states
   const [senderName, setSenderName] = useState('');
@@ -75,6 +78,8 @@ export default function Pembayaran({ user, bookingId, onNavigate }: PembayaranPr
             // Calculate total with 3-digit nominal unique code
             const uniqueCode = getUniqueCode(found.id);
             setTransferAmount(found.finalAmount + uniqueCode);
+            const prevPay = await API.getPaymentByBookingId(found.id).catch(() => null);
+            setExistingPayment(prevPay);
           } else {
             setError('Booking tidak ditemukan.');
           }
@@ -127,21 +132,22 @@ export default function Pembayaran({ user, bookingId, onNavigate }: PembayaranPr
   const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!booking) return;
+    setSubmitError(null);
 
     if (!senderName.trim()) {
-      alert('Nama pengirim wajib diisi!');
+      setSubmitError('Nama pengirim wajib diisi.');
       return;
     }
     if (!senderBank.trim()) {
-      alert('Bank pengirim wajib diisi!');
+      setSubmitError('Bank pengirim wajib diisi.');
       return;
     }
     if (!transferAmount || transferAmount <= 0) {
-      alert('Nominal transfer harus lebih dari 0!');
+      setSubmitError('Nominal transfer harus lebih dari 0.');
       return;
     }
     if (!selectedFile) {
-      alert('Silakan upload file bukti pembayaran terlebih dahulu!');
+      setSubmitError('Silakan upload file bukti pembayaran terlebih dahulu.');
       return;
     }
 
@@ -163,24 +169,21 @@ export default function Pembayaran({ user, bookingId, onNavigate }: PembayaranPr
 
       // 2. Submit payment information
       const paymentPayload: Partial<Payment> = {
-        id: `pay-${Date.now()}`,
         bookingId: booking.id,
-        senderName,
-        senderBank,
+        senderName: senderName.trim(),
+        senderBank: senderBank.trim(),
         paymentMethod: booking.paymentMethod,
         amountTransfer: transferAmount,
         transferDate,
         transferTime,
         paymentProofUrl: uploadRes.url,
-        notes: paymentNotes,
-        status: 'sedang_diverifikasi',
-        createdAt: new Date().toISOString()
+        notes: paymentNotes
       };
 
       await API.submitPayment(paymentPayload);
       setSubmitSuccess(true);
     } catch (err: any) {
-      alert(`Gagal mengirim bukti pembayaran: ${err.message}`);
+      setSubmitError(`Gagal mengirim bukti pembayaran: ${err.message}`);
     } finally {
       setIsSubmitting(false);
     }
@@ -279,10 +282,21 @@ export default function Pembayaran({ user, bookingId, onNavigate }: PembayaranPr
                   <h2 className="text-lg font-extrabold text-sport-navy dark:text-white">Rincian Tagihan Booking</h2>
                   <p className="text-xs text-gray-400 dark:text-gray-500 font-mono mt-0.5">Invoice: #{booking.invoiceNumber}</p>
                 </div>
-                <span className="px-2.5 py-1 bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-400 text-xs font-bold uppercase tracking-wider rounded font-mono">
-                  Menunggu Pembayaran
+                <span className={`px-2.5 py-1 text-xs font-bold uppercase tracking-wider rounded font-mono ${
+                  booking.status === 'pembayaran_ditolak'
+                    ? 'bg-red-100 text-red-700'
+                    : 'bg-amber-100 text-amber-800'
+                }`}>
+                  {booking.status === 'pembayaran_ditolak' ? 'Ditolak — Unggah Ulang' : 'Menunggu Pembayaran'}
                 </span>
               </div>
+
+              {booking.status === 'pembayaran_ditolak' && existingPayment?.rejectionReason && (
+                <div className="mb-4 p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
+                  <span className="font-bold block mb-0.5">Pembayaran Sebelumnya Ditolak:</span>
+                  <span>{existingPayment.rejectionReason}</span>
+                </div>
+              )}
 
               <div className="space-y-3.5 text-sm">
                 <div className="flex justify-between">
@@ -377,13 +391,15 @@ export default function Pembayaran({ user, bookingId, onNavigate }: PembayaranPr
                         </p>
                       </div>
                       <button 
+                        type="button"
                         onClick={() => {
-                          navigator.clipboard.writeText(bank.accountNumber);
-                          alert(`Nomor rekening ${bank.name} disalin ke papan klip!`);
+                          navigator.clipboard.writeText(bank.accountNumber).catch(() => {});
+                          setCopiedBank(bank.name);
+                          setTimeout(() => setCopiedBank(null), 2000);
                         }} 
-                        className="px-3 py-1 bg-white dark:bg-sport-slate hover:bg-gray-100 dark:hover:bg-gray-800 border border-gray-200 dark:border-gray-700 text-xs font-semibold rounded-lg transition"
+                        className="px-3 py-1 bg-white dark:bg-sport-slate hover:bg-gray-100 dark:hover:bg-gray-800 border border-gray-200 dark:border-gray-700 text-xs font-semibold rounded-lg transition cursor-pointer"
                       >
-                        Salin No.Rek
+                        {copiedBank === bank.name ? 'Tersalin!' : 'Salin No.Rek'}
                       </button>
                     </div>
                   ))
@@ -505,10 +521,16 @@ export default function Pembayaran({ user, bookingId, onNavigate }: PembayaranPr
                   )}
                 </div>
 
+                {submitError && (
+                  <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-semibold">
+                    {submitError}
+                  </div>
+                )}
+
                 <button 
                   type="submit" 
                   disabled={isSubmitting || !!fileError}
-                  className="w-full py-3 bg-sport-navy dark:bg-sport-green disabled:opacity-55 text-white dark:text-sport-navy font-extrabold text-sm rounded-xl shadow-lg shadow-sport-navy/10 hover:opacity-90 transition flex items-center justify-center gap-2"
+                  className="w-full py-3 bg-sport-navy dark:bg-sport-green disabled:opacity-55 text-white dark:text-sport-navy font-extrabold text-sm rounded-xl shadow-lg shadow-sport-navy/10 hover:opacity-90 transition flex items-center justify-center gap-2 cursor-pointer"
                 >
                   {isSubmitting ? (
                     <>

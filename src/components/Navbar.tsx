@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect } from 'react';
-import { Menu, X, Bell, User, LogOut, LayoutDashboard, Award, Shield, Sparkles, HelpCircle } from 'lucide-react';
+import { Menu, X, Bell, User, LogOut, Award, Shield } from 'lucide-react';
 import { AppNotification, UserProfile, AppSettings, MenuItem } from '../types';
 import { API } from '../api';
 
@@ -13,21 +13,16 @@ interface NavbarProps {
   onNavigate: (view: string) => void;
   user: UserProfile | null;
   onLogout: () => void;
-  darkMode: boolean;
-  onToggleDarkMode: () => void;
   settings: AppSettings;
   menus: MenuItem[];
 }
 
-export default function Navbar({ 
-  currentView, 
-  onNavigate, 
-  user, 
-  onLogout, 
-  darkMode, 
-  onToggleDarkMode,
-  settings,
-  menus
+export default function Navbar({
+  currentView,
+  onNavigate,
+  user,
+  onLogout,
+  settings
 }: NavbarProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
@@ -36,59 +31,52 @@ export default function Navbar({
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [activeToast, setActiveToast] = useState<AppNotification | null>(null);
 
-  // Auto dismiss toast after 5 seconds
   useEffect(() => {
     if (activeToast) {
-      const timer = setTimeout(() => {
-        setActiveToast(null);
-      }, 5000);
+      const timer = setTimeout(() => setActiveToast(null), 5000);
       return () => clearTimeout(timer);
     }
   }, [activeToast]);
 
   useEffect(() => {
     const handleScroll = () => {
-      setScrolled(window.scrollY > 20);
+      setScrolled(window.scrollY > 16);
     };
     window.addEventListener('scroll', handleScroll);
 
-    let intervalId: any;
+    let intervalId: ReturnType<typeof setInterval> | undefined;
 
     if (user) {
-      // Keep track of shown notification IDs to prevent repeating toasts
       const shownNotifIds = new Set<string>();
 
       const fetchNotifications = (isInitial = false) => {
         API.getNotifications(user.id)
-          .then(res => {
+          .then((res) => {
             if (!res || !Array.isArray(res)) return;
             if (isInitial) {
-              // On initial load, just populate the list and mark them as "already known"
-              res.forEach(n => shownNotifIds.add(n.id));
+              res.forEach((n) => shownNotifIds.add(n.id));
               setNotifications(res);
             } else {
-              // On subsequent polls, check if there's any NEW unread notification
-              const newUnread = res.find(n => !n.isRead && !shownNotifIds.has(n.id));
+              const newUnread = res.find((n) => !n.isRead && !shownNotifIds.has(n.id));
               if (newUnread) {
-                // We found a brand-new unread notification! Show a toast!
                 setActiveToast(newUnread);
                 shownNotifIds.add(newUnread.id);
               }
-              // Always keep shownNotifIds updated with all loaded IDs so we don't re-toast
-              res.forEach(n => shownNotifIds.add(n.id));
+              res.forEach((n) => shownNotifIds.add(n.id));
               setNotifications(res);
             }
           })
-          .catch(console.error);
+          .catch((err) => {
+            if (err?.status === 401) {
+              if (intervalId) clearInterval(intervalId);
+              return;
+            }
+            console.error(err);
+          });
       };
 
-      // Initial fetch
       fetchNotifications(true);
-
-      // Poll every 3 seconds for instant notification updates
-      intervalId = setInterval(() => {
-        fetchNotifications(false);
-      }, 3000);
+      intervalId = setInterval(() => fetchNotifications(false), 4000);
     }
 
     return () => {
@@ -97,23 +85,23 @@ export default function Navbar({
     };
   }, [user, currentView]);
 
-  const unreadCount = notifications.filter(n => !n.isRead).length;
+  const unreadCount = notifications.filter((n) => !n.isRead).length;
 
   const markAllNotificationsAsRead = () => {
     if (user && unreadCount > 0) {
       API.markNotificationsRead(user.id)
         .then(() => {
-          setNotifications(notifications.map(n => ({ ...n, isRead: true })));
+          setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
         })
         .catch(console.error);
     }
   };
 
-  const handleNotificationClick = (notif: AppNotification) => {
+  const handleNotificationClick = () => {
     if (user) {
       API.markNotificationsRead(user.id)
         .then(() => {
-          setNotifications(notifications.map(n => ({ ...n, isRead: true })));
+          setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
         })
         .catch(console.error);
     }
@@ -122,296 +110,322 @@ export default function Navbar({
     setShowNotifications(false);
   };
 
-  // Dynamic menus sorted by order, fallback to default if empty
-  const sortedMenus = (menus && menus.length > 0 ? [...menus].sort((a, b) => a.order - b.order) : [])
-    .map((item, index) => ({
-      label: item.label,
-      view: item.view || item.url || 'home',
-      key: item.id || `menu-dyn-${index}`
-    }));
-
-  const finalNavItems = sortedMenus.length > 0 ? sortedMenus : [
-    { label: 'Home', view: 'home', key: 'home' },
-    { label: 'Lapangan', view: 'lapangan', key: 'lapangan' },
-    { label: 'Membership', view: 'membership', key: 'membership' },
-    { label: 'Turnamen & Event', view: 'turnamen', key: 'turnamen' },
-    { label: 'Galeri', view: 'galeri', key: 'galeri' },
-    { label: 'Tentang Kami', view: 'tentang', key: 'tentang' },
-    { label: 'FAQ', view: 'faq', key: 'faq' }
+  // Requested primary navigation: Home, Lapangan, Jadwal, Tentang Kami (+ Masuk action)
+  const navItems = [
+    { label: 'Home', view: 'home' },
+    { label: 'Lapangan', view: 'lapangan' },
+    { label: 'Jadwal', view: 'jadwal' },
+    { label: 'Tentang Kami', view: 'tentang-kami' }
   ];
 
   const handleNavClick = (view: string) => {
     onNavigate(view);
     setIsOpen(false);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    setShowUserMenu(false);
+    setShowNotifications(false);
   };
 
-  // Resolve custom branding
-  const brandTitle = settings?.brandName || "UTM Sport Center";
-  const brandSub = `${settings?.contactCity || "Mataram"} - ${settings?.contactProvince || "NTB"}`;
+  const brandTitle = settings?.brandName || settings?.siteName || 'UTM Sport Center';
+  const isStaff =
+    user &&
+    (user.role === 'admin' ||
+      user.role === 'superadmin' ||
+      user.role === 'operator' ||
+      user.role === 'kasir');
 
   return (
     <>
-      <nav 
-      id="main-navbar"
-      className={`sticky top-0 z-50 transition-all duration-300 ${
-        scrolled 
-          ? 'bg-white/95 dark:bg-sport-dark/95 shadow-md backdrop-blur-md py-3' 
-          : 'bg-white/80 dark:bg-sport-dark/80 backdrop-blur-sm py-4'
-      } border-b border-gray-100 dark:border-gray-800`}
-    >
-      <div className="responsive-container flex items-center justify-between">
-        {/* Logo */}
-        <div 
-          className="flex items-center gap-2 cursor-pointer"
-          onClick={() => handleNavClick('home')}
-        >
-          {settings?.logoUrl ? (
-            <img src={settings.logoUrl} alt="Logo" className="w-9 h-9 object-contain" referrerPolicy="no-referrer" />
-          ) : (
-            <span className="text-2xl">🏆</span>
-          )}
-          <div>
-            <h1 className="text-lg font-bold text-sport-navy dark:text-white leading-tight tracking-tight">
-              {brandTitle}
-            </h1>
-            <p className="text-[9px] text-gray-500 dark:text-gray-400 font-mono tracking-widest uppercase">{brandSub}</p>
-          </div>
-        </div>
-
-        {/* Desktop Links */}
-        <div className="hidden lg:flex items-center gap-1">
-          {finalNavItems.map((item) => (
-            <button
-              key={item.key}
-              onClick={() => handleNavClick(item.view)}
-              className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-all duration-200 cursor-pointer ${
-                currentView === item.view
-                  ? 'text-white bg-sport-navy dark:bg-sport-navy-light shadow-sm'
-                  : 'text-gray-600 dark:text-gray-300 hover:text-sport-navy dark:hover:text-white hover:bg-gray-50 dark:hover:bg-gray-800'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
-
-        {/* User / Action Buttons */}
-        <div className="flex items-center gap-3">
-          {/* Theme Toggle */}
+      <header
+        id="main-navbar"
+        className={`sticky top-0 z-50 transition-all duration-200 border-b ${
+          scrolled
+            ? 'bg-white/95 backdrop-blur-md border-[#E2E8F0] shadow-sm py-3'
+            : 'bg-white border-[#E2E8F0] py-3.5'
+        }`}
+      >
+        <div className="responsive-container flex items-center justify-between gap-8">
+          {/* Zone 1: Brand Logo (clean single line) */}
           <button
-            onClick={onToggleDarkMode}
-            className="p-2 rounded-full text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
-            aria-label="Toggle Dark Mode"
+            type="button"
+            onClick={() => handleNavClick('home')}
+            className="flex items-center gap-2.5 cursor-pointer shrink-0 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] rounded-lg"
           >
-            {darkMode ? '☀️' : '🌙'}
+            {settings?.logoUrl ? (
+              <img
+                src={settings.logoUrl}
+                alt={brandTitle}
+                referrerPolicy="no-referrer"
+                className="w-8 h-8 object-contain rounded-lg"
+              />
+            ) : (
+              <span className="w-8 h-8 rounded-lg bg-[#064E3B] flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105">
+                <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" aria-hidden="true">
+                  <rect x="2.5" y="4.5" width="19" height="15" rx="2.5" stroke="#A3E635" strokeWidth="1.8" />
+                  <line x1="12" y1="4.5" x2="12" y2="19.5" stroke="#A3E635" strokeWidth="1.5" />
+                  <circle cx="12" cy="12" r="2.75" stroke="#FFFFFF" strokeWidth="1.6" />
+                </svg>
+              </span>
+            )}
+            <span className="text-base sm:text-lg font-bold text-[#064E3B] tracking-tight whitespace-nowrap shrink-0">
+              {brandTitle}
+            </span>
           </button>
 
-          {user ? (
-            <div className="flex items-center gap-2 relative">
-              {/* Notifications */}
-              <div className="relative">
+          {/* Zone 2: Primary Text Links (4 concise single-line links) */}
+          <nav className="hidden md:flex items-center gap-7" aria-label="Navigasi utama">
+            {navItems.map((item) => {
+              const isActive =
+                currentView === item.view ||
+                (item.view === 'tentang-kami' && currentView === 'tentang');
+              return (
                 <button
-                  onClick={() => {
-                    setShowNotifications(!showNotifications);
-                    setShowUserMenu(false);
-                    if (!showNotifications) markAllNotificationsAsRead();
-                  }}
-                  className="p-2 rounded-full text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors relative cursor-pointer"
+                  key={item.view}
+                  type="button"
+                  onClick={() => handleNavClick(item.view)}
+                  className={`relative py-1 text-sm font-medium transition-colors duration-200 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] rounded ${
+                    isActive
+                      ? 'text-[#064E3B] font-semibold'
+                      : 'text-[#475569] hover:text-[#064E3B]'
+                  }`}
                 >
-                  <Bell className="w-5 h-5" />
-                  {unreadCount > 0 && (
-                    <span className="absolute top-1 right-1 w-4.5 h-4.5 bg-red-500 text-[10px] font-bold text-white rounded-full flex items-center justify-center animate-pulse">
-                      {unreadCount}
-                    </span>
-                  )}
-                </button>
-
-                {/* Notifications Panel */}
-                {showNotifications && (
-                  <div className="absolute right-0 mt-3 w-80 bg-white dark:bg-sport-slate rounded-xl shadow-2xl border border-gray-100 dark:border-gray-800 py-2 z-50 text-sm">
-                    <div className="px-4 py-2 border-b border-gray-100 dark:border-gray-800 flex justify-between items-center">
-                      <span className="font-bold text-gray-800 dark:text-white">Notifikasi</span>
-                      {unreadCount > 0 && <span className="text-xs bg-red-100 dark:bg-red-950/40 text-red-600 px-2 py-0.5 rounded-full font-medium">{unreadCount} Baru</span>}
-                    </div>
-                    <div className="max-h-64 overflow-y-auto">
-                      {notifications.length === 0 ? (
-                        <div className="px-4 py-6 text-center text-gray-400 dark:text-gray-500">
-                          Tidak ada notifikasi baru
-                        </div>
-                      ) : (
-                        notifications.slice().reverse().map((notif) => (
-                          <div 
-                            key={notif.id} 
-                            onClick={() => handleNotificationClick(notif)}
-                            className={`px-4 py-3 border-b border-gray-50 dark:border-gray-800/50 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors cursor-pointer text-left ${
-                              !notif.isRead ? 'bg-sport-navy/5 dark:bg-sport-navy-light/10' : ''
-                            }`}
-                          >
-                            <h4 className="font-semibold text-xs text-gray-800 dark:text-white flex items-center gap-1.5">
-                              {notif.title}
-                            </h4>
-                            <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">{notif.message}</p>
-                            <span className="text-[9px] text-gray-400 dark:text-gray-500 block mt-1.5 font-mono">
-                              {new Date(notif.createdAt).toLocaleDateString('id-ID', { hour: '2-digit', minute: '2-digit' })}
-                            </span>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* User Avatar & Dropdown */}
-              <div className="relative">
-                <button
-                  onClick={() => {
-                    setShowUserMenu(!showUserMenu);
-                    setShowNotifications(false);
-                  }}
-                  className="flex items-center gap-2 p-1.5 rounded-full hover:bg-gray-100 dark:hover:bg-gray-800 transition-all cursor-pointer"
-                >
-                  <img 
-                    src={user.photoUrl} 
-                    alt={user.name} 
-                    className="w-8 h-8 rounded-full object-cover border-2 border-sport-green"
+                  {item.label}
+                  <span
+                    className={`absolute left-0 right-0 -bottom-0.5 h-0.5 rounded-full bg-[#A3E635] transition-transform duration-200 origin-left ${
+                      isActive ? 'scale-x-100' : 'scale-x-0 group-hover:scale-x-100'
+                    }`}
                   />
-                  <div className="hidden md:block text-left max-w-[120px]">
-                    <p className="text-xs font-semibold text-gray-800 dark:text-white truncate">{user.name}</p>
-                    <span className="text-[10px] bg-sport-navy/10 text-sport-navy dark:bg-sport-green/10 dark:text-sport-green px-1.5 py-0.2 rounded font-medium capitalize">
-                      {user.role}
-                    </span>
-                  </div>
                 </button>
+              );
+            })}
+          </nav>
 
-                {/* Dropdown Menu */}
-                {showUserMenu && (
-                  <div className="absolute right-0 mt-3 w-56 bg-white dark:bg-sport-slate rounded-xl shadow-2xl border border-gray-100 dark:border-gray-800 py-2 z-50">
-                    <div className="px-4 py-2 border-b border-gray-100 dark:border-gray-800">
-                      <p className="text-xs text-gray-400 dark:text-gray-500">Loyalty Level</p>
-                      <div className="flex items-center gap-1.5 mt-0.5">
-                        <Award className="w-4 h-4 text-amber-500" />
-                        <span className="text-xs font-bold text-gray-800 dark:text-white capitalize">Member {user.membership}</span>
+          {/* Zone 3: Single Primary Action / Account */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            {user ? (
+              <div className="flex items-center gap-2 relative">
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowNotifications(!showNotifications);
+                      setShowUserMenu(false);
+                      if (!showNotifications) markAllNotificationsAsRead();
+                    }}
+                    aria-label="Notifikasi"
+                    className="p-2 rounded-full text-[#475569] hover:bg-[#F1F5F9] hover:text-[#064E3B] transition-colors relative cursor-pointer"
+                  >
+                    <Bell className="w-5 h-5" />
+                    {unreadCount > 0 && (
+                      <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 bg-red-600 text-[10px] font-bold text-white rounded-full flex items-center justify-center tabular-nums">
+                        {unreadCount}
+                      </span>
+                    )}
+                  </button>
+
+                  {showNotifications && (
+                    <div className="absolute right-0 mt-3 w-80 bg-white rounded-2xl shadow-xl border border-[#E2E8F0] py-2 z-50 text-sm">
+                      <div className="px-4 py-2.5 border-b border-[#E2E8F0] flex justify-between items-center">
+                        <span className="font-semibold text-[#1E293B]">Notifikasi</span>
+                        {unreadCount > 0 && (
+                          <span className="text-xs font-medium text-[#0F766E] tabular-nums">
+                            {unreadCount} baru
+                          </span>
+                        )}
                       </div>
-                      <div className="flex items-center gap-1 mt-1 text-[11px] text-sport-green font-bold">
-                        <Sparkles className="w-3.5 h-3.5" />
-                        <span>{user.points} Points</span>
+                      <div className="max-h-64 overflow-y-auto">
+                        {notifications.length === 0 ? (
+                          <div className="px-4 py-6 text-center text-xs text-[#64748B]">
+                            Tidak ada notifikasi baru
+                          </div>
+                        ) : (
+                          notifications
+                            .slice()
+                            .reverse()
+                            .map((notif) => (
+                              <button
+                                key={notif.id}
+                                type="button"
+                                onClick={handleNotificationClick}
+                                className={`w-full px-4 py-3 border-b border-[#F1F5F9] hover:bg-[#F8FAFC] transition-colors cursor-pointer text-left ${
+                                  !notif.isRead ? 'bg-[#064E3B]/[0.04]' : ''
+                                }`}
+                              >
+                                <h4 className="font-semibold text-xs text-[#1E293B]">{notif.title}</h4>
+                                <p className="text-xs text-[#475569] mt-1">{notif.message}</p>
+                                <span className="text-[11px] text-[#64748B] block mt-1.5 font-mono tabular-nums">
+                                  {new Date(notif.createdAt).toLocaleDateString('id-ID', {
+                                    hour: '2-digit',
+                                    minute: '2-digit'
+                                  })}
+                                </span>
+                              </button>
+                            ))
+                        )}
                       </div>
                     </div>
+                  )}
+                </div>
 
-                    {!(user.role === 'admin' || user.role === 'superadmin' || user.role === 'operator' || user.role === 'kasir') && (
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowUserMenu(!showUserMenu);
+                      setShowNotifications(false);
+                    }}
+                    className="flex items-center gap-2 py-1 pl-1 pr-3 rounded-full border border-[#E2E8F0] hover:border-[#0F766E]/40 bg-[#F8FAFC] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    {user.photoUrl ? (
+                      <img
+                        src={user.photoUrl}
+                        alt={user.name}
+                        referrerPolicy="no-referrer"
+                        className="w-7 h-7 rounded-full object-cover"
+                      />
+                    ) : (
+                      <span className="w-7 h-7 rounded-full bg-[#064E3B] text-white text-xs font-bold flex items-center justify-center">
+                        {user.name.charAt(0).toUpperCase()}
+                      </span>
+                    )}
+                    <span className="hidden sm:inline text-xs font-semibold text-[#1E293B] max-w-[110px] truncate">
+                      {user.name}
+                    </span>
+                  </button>
+
+                  {showUserMenu && (
+                    <div className="absolute right-0 mt-3 w-56 bg-white rounded-2xl shadow-xl border border-[#E2E8F0] py-2 z-50">
+                      <div className="px-4 py-2.5 border-b border-[#E2E8F0]">
+                        <p className="text-xs font-semibold text-[#1E293B] truncate">{user.name}</p>
+                        <div className="flex items-center gap-1.5 mt-1 text-xs text-[#475569]">
+                          <Award className="w-3.5 h-3.5 text-[#0F766E]" />
+                          <span className="capitalize">Member {user.membership}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="tabular-nums font-medium text-[#064E3B]">{user.points} pts</span>
+                        </div>
+                      </div>
+
+                      {!isStaff && (
+                        <button
+                          type="button"
+                          onClick={() => handleNavClick('dashboard-user')}
+                          className="w-full flex items-center gap-2.5 px-4 py-2.5 text-sm text-[#1E293B] hover:bg-[#F8FAFC] transition-colors cursor-pointer"
+                        >
+                          <User className="w-4 h-4 text-[#0F766E]" />
+                          Dashboard Saya
+                        </button>
+                      )}
+
+                      {isStaff && (
+                        <button
+                          type="button"
+                          onClick={() => handleNavClick('dashboard-admin')}
+                          className="w-full flex items-center gap-2.5 px-4 py-2.5 text-sm text-[#064E3B] hover:bg-[#F8FAFC] transition-colors cursor-pointer font-semibold"
+                        >
+                          <Shield className="w-4 h-4" />
+                          Dashboard Admin
+                        </button>
+                      )}
+
+                      <div className="border-t border-[#E2E8F0] my-1" />
+
                       <button
+                        type="button"
                         onClick={() => {
-                          handleNavClick('dashboard-user');
+                          onLogout();
                           setShowUserMenu(false);
                         }}
-                        className="w-full flex items-center gap-2.5 px-4 py-2.5 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors cursor-pointer"
+                        className="w-full flex items-center gap-2.5 px-4 py-2.5 text-sm text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
                       >
-                        <User className="w-4.5 h-4.5 text-gray-400" />
-                        Dashboard User
+                        <LogOut className="w-4 h-4" />
+                        Keluar
                       </button>
-                    )}
-
-                    {(user.role === 'admin' || user.role === 'superadmin' || user.role === 'operator' || user.role === 'kasir') && (
-                      <button
-                        onClick={() => {
-                          handleNavClick('dashboard-admin');
-                          setShowUserMenu(false);
-                        }}
-                        className="w-full flex items-center gap-2.5 px-4 py-2.5 text-sm text-sport-navy dark:text-sport-green-bright hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors cursor-pointer font-semibold"
-                      >
-                        <Shield className="w-4.5 h-4.5" />
-                        Dashboard Admin
-                      </button>
-                    )}
-
-                    <div className="border-t border-gray-100 dark:border-gray-800 my-1"></div>
-
-                    <button
-                      onClick={() => {
-                        onLogout();
-                        setShowUserMenu(false);
-                      }}
-                      className="w-full flex items-center gap-2.5 px-4 py-2.5 text-sm text-red-600 hover:bg-red-50 dark:hover:bg-red-950/20 transition-colors cursor-pointer"
-                    >
-                      <LogOut className="w-4.5 h-4.5" />
-                      Keluar
-                    </button>
-                  </div>
-                )}
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
-          ) : (
-            <div className="flex items-center gap-2">
+            ) : (
               <button
+                type="button"
                 onClick={() => handleNavClick('login')}
-                className="px-4 py-2 rounded-lg text-sm font-medium text-sport-navy dark:text-white hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
+                className="px-5 py-2 rounded-full text-sm font-semibold bg-[#064E3B] text-white hover:bg-[#0F766E] transition-colors duration-200 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#064E3B]"
               >
                 Masuk
               </button>
-              <button
-                onClick={() => handleNavClick('register')}
-                className="px-4 py-2 rounded-lg text-sm font-medium bg-sport-navy dark:bg-sport-navy-light text-white shadow-md hover:bg-sport-navy-light hover:scale-105 transition-all duration-200 cursor-pointer"
-              >
-                Daftar
-              </button>
-            </div>
-          )}
+            )}
 
-          {/* Mobile Menu Trigger */}
+            <button
+              type="button"
+              onClick={() => setIsOpen(!isOpen)}
+              aria-label={isOpen ? 'Tutup menu' : 'Buka menu'}
+              className="md:hidden p-2 rounded-lg text-[#1E293B] hover:bg-[#F1F5F9] transition-colors cursor-pointer"
+            >
+              {isOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
+            </button>
+          </div>
+        </div>
+
+        {/* Mobile Drawer */}
+        {isOpen && (
+          <div className="md:hidden bg-white border-t border-[#E2E8F0] py-3 px-4 shadow-lg flex flex-col gap-1 z-40">
+            {navItems.map((item) => {
+              const isActive =
+                currentView === item.view ||
+                (item.view === 'tentang-kami' && currentView === 'tentang');
+              return (
+                <button
+                  key={item.view}
+                  type="button"
+                  onClick={() => handleNavClick(item.view)}
+                  className={`w-full text-left px-4 py-3 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+                    isActive
+                      ? 'bg-[#064E3B] text-white font-semibold'
+                      : 'text-[#1E293B] hover:bg-[#F8FAFC]'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+            {!user && (
+              <button
+                type="button"
+                onClick={() => handleNavClick('register')}
+                className="w-full text-left px-4 py-3 rounded-xl text-sm font-medium text-[#0F766E] hover:bg-[#F8FAFC] cursor-pointer mt-1 border-t border-[#E2E8F0]"
+              >
+                Daftar Akun Baru
+              </button>
+            )}
+          </div>
+        )}
+      </header>
+
+      {/* Real-time Notification Toast */}
+      {activeToast && (
+        <div
+          onClick={handleNotificationClick}
+          className="fixed top-20 right-4 z-[9999] max-w-sm w-full bg-white rounded-2xl shadow-xl border border-[#E2E8F0] p-4 flex gap-3 cursor-pointer hover:border-[#0F766E] transition-colors"
+        >
+          <div className="w-9 h-9 rounded-full bg-[#064E3B] text-[#A3E635] flex items-center justify-center shrink-0">
+            <Bell className="w-4 h-4" />
+          </div>
+          <div className="flex-grow text-left">
+            <h4 className="text-xs font-bold text-[#1E293B]">{activeToast.title}</h4>
+            <p className="text-xs text-[#475569] mt-0.5 leading-relaxed">{activeToast.message}</p>
+            <span className="text-[11px] text-[#0F766E] font-semibold mt-1 block">Lihat detail</span>
+          </div>
           <button
-            onClick={() => setIsOpen(!isOpen)}
-            className="lg:hidden p-2 rounded-lg text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setActiveToast(null);
+            }}
+            aria-label="Tutup notifikasi"
+            className="text-[#64748B] hover:text-[#1E293B] self-start cursor-pointer p-1"
           >
-            {isOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
+            <X className="w-4 h-4" />
           </button>
         </div>
-      </div>
-
-      {/* Mobile Links Overlay */}
-      {isOpen && (
-        <div className="lg:hidden bg-white dark:bg-sport-dark border-t border-gray-100 dark:border-gray-800 py-3 px-4 shadow-xl flex flex-col gap-1 z-40 relative">
-          {finalNavItems.map((item) => (
-            <button
-              key={item.key}
-              onClick={() => handleNavClick(item.view)}
-              className={`w-full text-left px-4 py-3 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
-                currentView === item.view
-                  ? 'text-white bg-sport-navy dark:bg-sport-navy-light shadow-md'
-                  : 'text-gray-600 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
       )}
-    </nav>
-
-    {/* Real-time Toast Notification Banner */}
-    {activeToast && (
-      <div 
-        onClick={() => handleNotificationClick(activeToast)}
-        className="fixed top-24 right-4 z-[9999] max-w-sm w-full bg-white dark:bg-gray-900 rounded-2xl shadow-2xl border-l-4 border-green-500 p-4 flex gap-3 animate-[bounce_1s_infinite_1] border border-gray-100 dark:border-gray-800 cursor-pointer pointer-events-auto hover:scale-102 transition-transform"
-      >
-        <div className="text-2xl shrink-0 animate-bounce">🔔</div>
-        <div className="flex-grow text-left">
-          <h4 className="text-xs font-bold text-gray-900 dark:text-white">{activeToast.title}</h4>
-          <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1 leading-relaxed">{activeToast.message}</p>
-          <span className="text-[9px] text-sport-green font-bold mt-1.5 block">Klik untuk melihat detail</span>
-        </div>
-        <button 
-          onClick={(e) => {
-            e.stopPropagation();
-            setActiveToast(null);
-          }} 
-          className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 text-sm font-bold self-start cursor-pointer p-1"
-        >
-          ✕
-        </button>
-      </div>
-    )}
-  </>
-);
+    </>
+  );
 }

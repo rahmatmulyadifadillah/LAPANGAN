@@ -13,7 +13,7 @@ import {
   Plus, Edit, Trash2, Settings, ListCollapse, Database, ShieldAlert, Eye,
   MessageSquare, Upload, LogOut, Home, ZoomIn, ZoomOut, Maximize2, Minimize2, Download
 } from 'lucide-react';
-import { Court, Booking, UserProfile, Voucher, LogActivity, AppSettings, Payment, PaymentLog, MenuItem, Facility, Testimonial, MembershipPackage, GalleryItem } from '../types';
+import { Court, Booking, UserProfile, Voucher, CustomerVoucher, RewardSettings, LogActivity, AppSettings, Payment, PaymentLog, MenuItem, Facility, Testimonial, MembershipPackage, GalleryItem } from '../types';
 import { API } from '../api';
 import { Quote, ArrowUp, ArrowDown, RefreshCw } from 'lucide-react';
 
@@ -236,7 +236,7 @@ export default function DashboardAdmin({ user, onNavigate, courts, onRefreshCour
   };
 
   // Tab state
-  const [activeTab, setActiveTab] = useState<'stats' | 'bookings' | 'payments' | 'paymentsHistory' | 'paymentLogs' | 'courts' | 'vouchers' | 'logs' | 'settings' | 'chats' | 'schedules' | 'membershipManagement'>('stats');
+  const [activeTab, setActiveTab] = useState<'stats' | 'bookings' | 'paymentsHistory' | 'paymentLogs' | 'courts' | 'vouchers' | 'logs' | 'settings' | 'chats' | 'schedules' | 'membershipManagement'>('stats');
 
   // Revenue Chart Mode (Bulanan vs Mingguan) & Selection
   const [revenueChartMode, setRevenueChartMode] = useState<'bulanan' | 'mingguan'>('bulanan');
@@ -267,12 +267,41 @@ export default function DashboardAdmin({ user, onNavigate, courts, onRefreshCour
   // File uploading state
   const [isUploading, setIsUploading] = useState(false);
 
-  // Voucher state
+  // Voucher & Reward state
   const [isAddingVoucher, setIsAddingVoucher] = useState(false);
+  const [editingVoucher, setEditingVoucher] = useState<Voucher | null>(null);
   const [vCode, setVCode] = useState('');
+  const [vDiscountType, setVDiscountType] = useState<'flat' | 'percent'>('flat');
   const [vValue, setVValue] = useState(20000);
   const [vMin, setVMin] = useState(100000);
+  const [vMaxDiscount, setVMaxDiscount] = useState<string>('');
+  const [vQuota, setVQuota] = useState<string>('');
+  const [vExpiresAt, setVExpiresAt] = useState<string>('');
+  const [vIsRedeemable, setVIsRedeemable] = useState(false);
+  const [vPointsRequired, setVPointsRequired] = useState(0);
+  const [vStatus, setVStatus] = useState<'aktif' | 'expired'>('aktif');
   const [vDesc, setVDesc] = useState('');
+  const [customerVouchers, setCustomerVouchers] = useState<CustomerVoucher[]>([]);
+  const [rewardSettings, setRewardSettings] = useState<RewardSettings>({
+    rupiahPerPoint: 1000,
+    registerBonusPoints: 50,
+    referralBonusPoints: 50,
+    referrerBonusPoints: 50,
+    bronzeBonusPoints: 50,
+    silverBonusPoints: 100,
+    goldBonusPoints: 200,
+    bronzeMultiplier: 1,
+    silverMultiplier: 1.5,
+    goldMultiplier: 2,
+    minRedeemPoints: 100,
+    defaultVoucherExpiryDays: 30,
+    cancelRefundPercent: 80,
+    regularPriorityDays: 2
+  });
+  const [isSavingRewards, setIsSavingRewards] = useState(false);
+
+  // One-time password reset code state
+  const [generatedReset, setGeneratedReset] = useState<{ userName: string; email: string; code: string; expiresAt: string } | null>(null);
 
   // Payment Rejection states
   const [rejectingPaymentId, setRejectingPaymentId] = useState<string | null>(null);
@@ -364,24 +393,31 @@ export default function DashboardAdmin({ user, onNavigate, courts, onRefreshCour
 
   useEffect(() => {
     // Check permissions
-    if (user && user.role === 'user') {
-      alert('Maaf, Anda tidak memiliki hak akses untuk membuka Dashboard Admin.');
-      onNavigate('home');
+    if (!user || user.role === 'user') {
+      onNavigate('login');
+      return;
     }
 
+    const handlePollError = (err: any) => {
+      if (err?.status === 401) return;
+      console.error(err);
+    };
+
     const loadData = () => {
-      API.getBookings().then(setBookings).catch(console.error);
-      API.getUsers().then(setUsers).catch(console.error);
-      API.getLogs().then(setLogs).catch(console.error);
-      API.getChats().then(setChats).catch(console.error);
-      API.getPayments().then(setPayments).catch(console.error);
-      API.getPaymentLogs().then(setPaymentLogsList).catch(console.error);
+      API.getBookings().then(setBookings).catch(handlePollError);
+      API.getUsers().then(setUsers).catch(handlePollError);
+      API.getLogs().then(setLogs).catch(handlePollError);
+      API.getChats().then(setChats).catch(handlePollError);
+      API.getPayments().then(setPayments).catch(handlePollError);
+      API.getPaymentLogs().then(setPaymentLogsList).catch(handlePollError);
+      API.getCustomerVouchers().then(setCustomerVouchers).catch(handlePollError);
     };
 
     // Load initial data
     loadData();
     loadCMSCollections();
     API.getVouchers().then(setVouchers).catch(console.error);
+    API.getRewardSettings().then(setRewardSettings).catch(console.error);
     API.getSettings().then(s => {
       setSettings(s);
       setWhatsapp(s.whatsappContact || '');
@@ -450,53 +486,33 @@ export default function DashboardAdmin({ user, onNavigate, courts, onRefreshCour
 
     const updated: Booking = {
       ...booking,
-      status: 'dikonfirmasi' // updates status to confirmed
+      status: 'dikonfirmasi'
     };
 
     try {
       const res = await API.updateBooking(updated);
       setBookings(prev => prev.map(b => b.id === booking.id ? res : b));
-      
-      // Handle Membership upgrade
-      if (booking.bookingType === 'membership') {
-        let tier: 'bronze' | 'silver' | 'gold' = 'bronze';
-        if (booking.notes?.toLowerCase().includes('silver') || booking.details[0]?.courtName.toLowerCase().includes('silver')) {
-          tier = 'silver';
-        } else if (booking.notes?.toLowerCase().includes('gold') || booking.details[0]?.courtName.toLowerCase().includes('gold')) {
-          tier = 'gold';
+
+      // Server atomically activates membership (30-day renewal), awards bonus/booking points once, and logs audit trail.
+      const freshUsers = await API.getUsers();
+      setUsers(freshUsers);
+      if (booking.userId === user?.id) {
+        const me = freshUsers.find(u => u.id === user.id);
+        if (me) {
+          API.setCurrentUser(me);
+          if (onUpdateUser) onUpdateUser(me);
         }
-
-        let pointsRewardBonus = 50; 
-        if (tier === 'silver') pointsRewardBonus = 100;
-        if (tier === 'gold') pointsRewardBonus = 200;
-
-        const expiresAt = new Date();
-        expiresAt.setMonth(expiresAt.getMonth() + 1);
-
-        const usersList = await API.getUsers();
-        const targetUser = usersList.find(u => u.id === booking.userId);
-        if (targetUser) {
-          const updatedUser: UserProfile = {
-            ...targetUser,
-            membership: tier,
-            points: targetUser.points + pointsRewardBonus,
-            membershipExpiresAt: expiresAt.toISOString()
-          };
-          const freshUser = await API.updateUser(updatedUser);
-          
-          // Sync local session if we updated ourselves
-          if (booking.userId === user?.id) {
-            API.setCurrentUser(freshUser);
-            if (onUpdateUser) onUpdateUser(freshUser);
-          }
-        }
-        alert(`Pembayaran membership ${tier.toUpperCase()} untuk user ${booking.userName} berhasil Dikonfirmasi! Status level member user kini aktif.`);
-      } else {
-        alert(`Booking #${booking.invoiceNumber} berhasil Dikonfirmasi! Email notifikasi otomatis telah dikirim.`);
       }
-      
-      // Refresh logs
+
+      if (booking.bookingType === 'membership') {
+        alert(`Pembayaran membership untuk ${booking.userName} berhasil dikonfirmasi! Paket aktif/diperpanjang dan bonus poin sudah dicatat di database.`);
+      } else {
+        alert(`Booking #${booking.invoiceNumber} berhasil dikonfirmasi! Poin reward dan notifikasi akun pelanggan telah diproses.`);
+      }
+
       API.getLogs().then(setLogs).catch(console.error);
+      API.getPayments().then(setPayments).catch(console.error);
+      API.getPaymentLogs().then(setPaymentLogsList).catch(console.error);
     } catch (err: any) {
       alert(`Gagal mengonfirmasi: ${err.message}`);
     }
@@ -515,10 +531,12 @@ export default function DashboardAdmin({ user, onNavigate, courts, onRefreshCour
     try {
       const res = await API.updateBooking(updated);
       setBookings(prev => prev.map(b => b.id === booking.id ? res : b));
-      alert(`Booking #${booking.invoiceNumber} ditolak. Slot jadwal dibebaskan.`);
-      
-      // Refresh logs
+      alert(`Booking #${booking.invoiceNumber} ditolak. Slot jadwal & voucher terkait telah dikembalikan.`);
+
       API.getLogs().then(setLogs).catch(console.error);
+      API.getPayments().then(setPayments).catch(console.error);
+      API.getPaymentLogs().then(setPaymentLogsList).catch(console.error);
+      API.getCustomerVouchers().then(setCustomerVouchers).catch(console.error);
     } catch (err: any) {
       alert(`Gagal memproses: ${err.message}`);
     }
@@ -527,17 +545,37 @@ export default function DashboardAdmin({ user, onNavigate, courts, onRefreshCour
   const handleVerifyPaymentProof = async (bookingId: string, status: 'pembayaran_diterima' | 'pembayaran_ditolak', reason?: string) => {
     try {
       await API.verifyPayment(bookingId, status, reason);
-      alert(`Pembayaran berhasil ${status === 'pembayaran_diterima' ? 'disetujui' : 'ditolak'}!`);
+      alert(`Pembayaran berhasil ${status === 'pembayaran_diterima' ? 'disetujui! Poin reward/membership telah diproses otomatis.' : 'ditolak. Slot jadwal & voucher telah dikembalikan.'}`);
       setRejectingPaymentId(null);
       setRejectionInput('');
-      
+
       // Refresh all related data
       API.getBookings().then(setBookings).catch(console.error);
       API.getPayments().then(setPayments).catch(console.error);
       API.getPaymentLogs().then(setPaymentLogsList).catch(console.error);
+      API.getUsers().then(setUsers).catch(console.error);
+      API.getCustomerVouchers().then(setCustomerVouchers).catch(console.error);
       API.getLogs().then(setLogs).catch(console.error);
     } catch (err: any) {
       alert(`Gagal memproses verifikasi pembayaran: ${err.message}`);
+    }
+  };
+
+  const handleGenerateResetCode = async (targetUser: UserProfile) => {
+    if (!window.confirm(`Buat kode reset password sementara (berlaku 1 jam, sekali pakai) untuk ${targetUser.name} (${targetUser.email})?`)) {
+      return;
+    }
+    try {
+      const res = await API.generateResetCode(targetUser.id);
+      setGeneratedReset({
+        userName: targetUser.name,
+        email: targetUser.email,
+        code: res.resetCode,
+        expiresAt: res.expiresAt
+      });
+      API.getLogs().then(setLogs).catch(console.error);
+    } catch (err: any) {
+      alert(`Gagal membuat kode reset password: ${err.message}`);
     }
   };
 
@@ -724,26 +762,107 @@ export default function DashboardAdmin({ user, onNavigate, courts, onRefreshCour
     }
   };
 
-  const handleAddVoucher = async (e: React.FormEvent) => {
+  const resetVoucherForm = () => {
+    setEditingVoucher(null);
+    setVCode('');
+    setVDiscountType('flat');
+    setVValue(20000);
+    setVMin(100000);
+    setVMaxDiscount('');
+    setVQuota('');
+    setVExpiresAt('');
+    setVIsRedeemable(false);
+    setVPointsRequired(0);
+    setVStatus('aktif');
+    setVDesc('');
+    setIsAddingVoucher(false);
+  };
+
+  const handleEditVoucher = (v: Voucher) => {
+    setEditingVoucher(v);
+    setVCode(v.code);
+    setVDiscountType(v.discountType || 'flat');
+    setVValue(v.value);
+    setVMin(v.minPurchase);
+    setVMaxDiscount(v.maxDiscount ? String(v.maxDiscount) : '');
+    setVQuota(typeof v.quota === 'number' ? String(v.quota) : '');
+    setVExpiresAt(v.expiresAt ? new Date(v.expiresAt).toISOString().split('T')[0] : '');
+    setVIsRedeemable(Boolean(v.isRedeemable));
+    setVPointsRequired(v.pointsRequired || 0);
+    setVStatus(v.status === 'expired' ? 'expired' : 'aktif');
+    setVDesc(v.description || '');
+    setIsAddingVoucher(true);
+  };
+
+  const handleSaveVoucher = async (e: React.FormEvent) => {
     e.preventDefault();
     const payload: Voucher = {
-      id: `v-${Date.now()}`,
-      code: vCode.toUpperCase(),
-      discountType: 'flat',
-      value: vValue,
-      minPurchase: vMin,
-      description: vDesc,
-      status: 'aktif'
+      id: editingVoucher ? editingVoucher.id : `v-${Date.now()}`,
+      code: vCode.trim().toUpperCase(),
+      discountType: vDiscountType,
+      value: Number(vValue),
+      minPurchase: Number(vMin),
+      maxDiscount: vMaxDiscount ? Number(vMaxDiscount) : undefined,
+      quota: vQuota !== '' ? Number(vQuota) : undefined,
+      usedCount: editingVoucher?.usedCount || 0,
+      expiresAt: vExpiresAt ? new Date(`${vExpiresAt}T23:59:59`).toISOString() : undefined,
+      isRedeemable: vIsRedeemable,
+      pointsRequired: vIsRedeemable ? Number(vPointsRequired) : 0,
+      description: vDesc.trim(),
+      status: vStatus
     };
 
     try {
-      const res = await API.createVoucher(payload);
-      setVouchers(prev => [...prev, res]);
-      setVCode('');
-      setIsAddingVoucher(false);
-      alert('Kode voucher promo baru berhasil diaktifkan!');
+      if (editingVoucher) {
+        const res = await API.updateVoucher(payload);
+        setVouchers(prev => prev.map(item => item.id === res.id ? res : item));
+        alert('Voucher berhasil diperbarui!');
+      } else {
+        const res = await API.createVoucher(payload);
+        setVouchers(prev => [...prev, res]);
+        alert('Kode voucher baru berhasil diaktifkan!');
+      }
+      resetVoucherForm();
+      API.getLogs().then(setLogs).catch(console.error);
     } catch (err: any) {
       alert(err.message);
+    }
+  };
+
+  const handleToggleVoucherStatus = async (v: Voucher) => {
+    try {
+      const nextStatus: 'aktif' | 'expired' = v.status === 'aktif' ? 'expired' : 'aktif';
+      const res = await API.updateVoucher({ ...v, status: nextStatus });
+      setVouchers(prev => prev.map(item => item.id === res.id ? res : item));
+      API.getLogs().then(setLogs).catch(console.error);
+    } catch (err: any) {
+      alert(err.message);
+    }
+  };
+
+  const handleDeleteVoucher = async (id: string) => {
+    if (!window.confirm('Yakin ingin menghapus voucher ini?')) return;
+    try {
+      await API.deleteVoucher(id);
+      setVouchers(prev => prev.filter(item => item.id !== id));
+      API.getLogs().then(setLogs).catch(console.error);
+    } catch (err: any) {
+      alert(err.message);
+    }
+  };
+
+  const handleSaveRewardSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSavingRewards(true);
+    try {
+      const res = await API.updateRewardSettings(rewardSettings);
+      setRewardSettings(res);
+      alert('Aturan reward poin berhasil disimpan!');
+      API.getLogs().then(setLogs).catch(console.error);
+    } catch (err: any) {
+      alert(`Gagal menyimpan aturan reward: ${err.message}`);
+    } finally {
+      setIsSavingRewards(false);
     }
   };
 
@@ -966,18 +1085,31 @@ export default function DashboardAdmin({ user, onNavigate, courts, onRefreshCour
     }
   };
 
-  const handleDownloadSQLBackup = () => {
-    window.open(API.getDatabaseBackupUrl(), '_blank');
+  const handleDownloadSQLBackup = async () => {
+    try {
+      await API.downloadDatabaseBackup();
+    } catch (err: any) {
+      alert('Gagal mengunduh backup database: ' + err.message);
+    }
   };
 
   // ------------------------------------------------------------------
   // Statistics Computations
   // ------------------------------------------------------------------
-  const confirmedBookings = bookings.filter(b => b.status === 'dikonfirmasi' || b.status === 'selesai' || b.status === 'booking_diproses' || b.status === 'booking_selesai');
-  const pendingBookings = bookings.filter(b => b.status === 'pending' || b.status === 'diproses' || b.status === 'sedang_diverifikasi');
+  const confirmedBookings = bookings.filter(b => b.status === 'dikonfirmasi' || b.status === 'selesai' || b.status === 'booking_diproses' || b.status === 'booking_selesai' || b.status === 'pembayaran_diterima');
+  const pendingBookings = bookings.filter(b => b.status === 'pending' || b.status === 'menunggu_pembayaran' || b.status === 'diproses' || b.status === 'sedang_diverifikasi');
   
+  const matchesBookingFilter = (status: string, filter: string) => {
+    if (filter === 'all') return true;
+    if (filter === 'diproses') return status === 'diproses' || status === 'sedang_diverifikasi';
+    if (filter === 'pending') return status === 'pending' || status === 'menunggu_pembayaran';
+    if (filter === 'dikonfirmasi') return status === 'dikonfirmasi' || status === 'selesai' || status === 'booking_diproses' || status === 'booking_selesai' || status === 'pembayaran_diterima';
+    if (filter === 'ditolak') return status === 'ditolak' || status === 'pembayaran_ditolak' || status === 'booking_dibatalkan';
+    return status === filter;
+  };
+
   const filteredBookings = bookings.filter(b => {
-    if (bookingFilter !== 'all' && b.status !== bookingFilter) {
+    if (!matchesBookingFilter(b.status, bookingFilter)) {
       return false;
     }
     if (bookingSearch.trim() !== '') {
@@ -999,7 +1131,7 @@ export default function DashboardAdmin({ user, onNavigate, courts, onRefreshCour
   // Recharts Chart Data Formatting
   // 1. Revenue per court name
   const courtRevenue = confirmedBookings.reduce((acc, b) => {
-    const name = b.courtName || 'Lapangan Futsal';
+    const name = b.details?.[0]?.courtName || 'Lapangan Futsal';
     acc[name] = (acc[name] || 0) + b.finalAmount;
     return acc;
   }, {} as Record<string, number>);
@@ -1014,7 +1146,7 @@ export default function DashboardAdmin({ user, onNavigate, courts, onRefreshCour
   }
 
   // Colors for pie
-  const COLORS = ['#0B2F64', '#10B981', '#3B82F6', '#F59E0B', '#EF4444'];
+  const COLORS = ['#064E3B', '#0F766E', '#A3E635', '#1E293B', '#64748B'];
 
   const MONTH_NAMES = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
   
@@ -1098,9 +1230,8 @@ export default function DashboardAdmin({ user, onNavigate, courts, onRefreshCour
         <div className="flex flex-wrap gap-2 mb-8 border-b border-gray-200 dark:border-gray-800 pb-4">
           {[
             { id: 'stats', label: 'Ringkasan & Grafik' },
-            { id: 'bookings', label: `Kelola Pesanan (${bookings.filter(b => b.status === 'diproses' && b.bookingType !== 'membership').length})` },
-            { id: 'membershipManagement', label: `Kelola Membership (${bookings.filter(b => b.bookingType === 'membership' && b.status === 'diproses').length})` },
-            { id: 'payments', label: `Pembayaran Masuk (${payments.filter(p => p.status === 'sedang_diverifikasi').length})` },
+            { id: 'bookings', label: `Pesanan & Pembayaran (${bookings.filter(b => ((b.status === 'diproses' || b.status === 'sedang_diverifikasi') && b.bookingType !== 'membership') || payments.some(p => p.bookingId === b.id && p.status === 'sedang_diverifikasi')).length})` },
+            { id: 'membershipManagement', label: `Kelola Membership (${bookings.filter(b => b.bookingType === 'membership' && (b.status === 'diproses' || b.status === 'sedang_diverifikasi')).length})` },
             { id: 'paymentsHistory', label: 'Riwayat Pembayaran' },
             { id: 'paymentLogs', label: 'Log Pembayaran' },
             { id: 'schedules', label: 'Kelola Jadwal & Slot' },
@@ -1241,7 +1372,7 @@ export default function DashboardAdmin({ user, onNavigate, courts, onRefreshCour
                         }}
                       />
                       <Legend wrapperStyle={{ fontSize: 11 }} />
-                      <Bar name="Pendapatan" dataKey="Pendapatan" fill="#10B981" radius={[4, 4, 0, 0]} />
+                      <Bar name="Pendapatan" dataKey="Pendapatan" fill="#0F766E" radius={[4, 4, 0, 0]} />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
@@ -1297,199 +1428,391 @@ export default function DashboardAdmin({ user, onNavigate, courts, onRefreshCour
           </div>
         )}
 
-        {/* 2. CONFIRM BOOKINGS TAB */}
+        {/* 2. UNIFIED PESANAN & PEMBAYARAN MASUK TAB */}
         {activeTab === 'bookings' && (
-          <div className="bg-white dark:bg-sport-slate rounded-2xl p-6 shadow-md border border-gray-100 dark:border-gray-800/80 animate-in fade-in duration-300">
-            <div className="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-gray-100 dark:border-gray-800 pb-4 mb-6 gap-4">
-              <div>
-                <h3 className="font-bold text-lg text-gray-900 dark:text-white">Daftar & Pemrosesan Pesanan</h3>
-                <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Supervisi dan kelola status pembayaran seluruh pesanan sewa lapangan futsal.</p>
-              </div>
-              <div className="text-xs bg-sport-navy/5 dark:bg-sport-navy/20 px-3 py-1.5 rounded-lg border border-sport-navy/10 font-bold text-sport-navy dark:text-sport-green shrink-0">
-                Total: {bookings.length} Pesanan | Pending Verifikasi: {bookings.filter(b => b.status === 'diproses').length}
-              </div>
-            </div>
-
-            {/* Filter and Search Bar */}
-            <div className="flex flex-col md:flex-row gap-4 mb-6">
-              {/* Search */}
-              <div className="flex-grow">
-                <input
-                  type="text"
-                  placeholder="Cari berdasarkan No Invoice, Nama Penyewa, Lapangan..."
-                  value={bookingSearch}
-                  onChange={(e) => setBookingSearch(e.target.value)}
-                  className="w-full px-4 py-2.5 text-xs rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-sport-dark/50 text-gray-850 dark:text-white placeholder-gray-400 dark:placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-sport-navy dark:focus:ring-sport-green"
-                />
+          <div className="space-y-6 animate-in fade-in duration-300">
+            {/* Incoming Payment Verification Section */}
+            <div className="bg-white dark:bg-sport-slate rounded-2xl p-6 shadow-md border border-gray-100 dark:border-gray-800/80">
+              <div className="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-gray-100 dark:border-gray-800 pb-4 mb-5 gap-3">
+                <div>
+                  <h3 className="font-bold text-lg text-gray-900 dark:text-white">Verifikasi Pembayaran Masuk</h3>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Periksa bukti transfer yang baru masuk untuk menyetujui atau menolak transaksi langsung dari sini.</p>
+                </div>
+                <span className="text-xs bg-amber-500/10 border border-amber-500/20 px-3 py-1.5 rounded-lg font-bold text-amber-700 dark:text-amber-400 shrink-0">
+                  Menunggu Verifikasi: {payments.filter(p => p.status === 'sedang_diverifikasi').length} Bukti
+                </span>
               </div>
 
-              {/* Status Filter Chips */}
-              <div className="flex flex-wrap gap-1.5">
-                {[
-                  { value: 'all', label: 'Semua' },
-                  { value: 'diproses', label: 'Menunggu Verifikasi' },
-                  { value: 'pending', label: 'Belum Bayar' },
-                  { value: 'dikonfirmasi', label: 'Dikonfirmasi' },
-                  { value: 'ditolak', label: 'Ditolak' }
-                ].map((chip) => {
-                  const count = chip.value === 'all' 
-                    ? bookings.length 
-                    : bookings.filter(b => b.status === chip.value).length;
-                  return (
-                    <button
-                      key={chip.value}
-                      onClick={() => setBookingFilter(chip.value as any)}
-                      className={`px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                        bookingFilter === chip.value
-                          ? 'bg-sport-navy dark:bg-sport-navy-light text-white shadow-sm'
-                          : 'bg-gray-100 dark:bg-sport-dark text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-800'
-                      }`}
-                    >
-                      {chip.label} ({count})
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {filteredBookings.length === 0 ? (
-              <div className="py-20 text-center text-gray-400 dark:text-gray-500">
-                <p className="text-xs">Tidak ada data pesanan yang cocok dengan kriteria pencarian.</p>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                {filteredBookings.map((book) => {
-                  let statusBadgeStyle = '';
-                  let statusLabel = '';
-
-                  switch (book.status) {
-                    case 'pending':
-                      statusBadgeStyle = 'bg-yellow-100 text-yellow-800 dark:bg-yellow-950/40 dark:text-yellow-400 border border-yellow-200 dark:border-yellow-900/40';
-                      statusLabel = 'Belum Bayar';
-                      break;
-                    case 'diproses':
-                      statusBadgeStyle = 'bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-400 border border-amber-200 dark:border-amber-900/40 animate-pulse';
-                      statusLabel = 'Menunggu Verifikasi';
-                      break;
-                    case 'dikonfirmasi':
-                    case 'selesai':
-                      statusBadgeStyle = 'bg-green-100 text-green-800 dark:bg-green-950/40 dark:text-green-400 border border-green-200 dark:border-green-900/40';
-                      statusLabel = 'Dikonfirmasi';
-                      break;
-                    case 'ditolak':
-                      statusBadgeStyle = 'bg-red-100 text-red-800 dark:bg-red-950/40 dark:text-red-400 border border-red-200 dark:border-red-900/40';
-                      statusLabel = 'Ditolak';
-                      break;
-                    default:
-                      statusBadgeStyle = 'bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-400 border border-gray-200 dark:border-gray-750';
-                      statusLabel = book.status;
-                  }
-
-                  return (
-                    <div 
-                      key={book.id}
-                      className="p-5 bg-gray-50 dark:bg-sport-dark/65 rounded-xl border border-gray-200/60 dark:border-gray-800 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 hover:border-gray-300 dark:hover:border-gray-700 transition-all duration-200"
-                    >
-                      <div className="space-y-1.5 flex-grow">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <strong className="text-sm font-mono text-gray-900 dark:text-white">{book.invoiceNumber}</strong>
-                          <span className={`px-2.5 py-0.5 text-[10px] font-bold uppercase rounded-full ${statusBadgeStyle}`}>
-                            {statusLabel}
-                          </span>
-                          {book.bookingType === 'membership' && (
-                            <span className="px-2 py-0.5 bg-purple-100 text-purple-700 dark:bg-purple-950/40 dark:text-purple-400 text-[10px] font-bold uppercase rounded font-mono">
-                              MEMBERSHIP
+              {payments.filter(p => p.status === 'sedang_diverifikasi').length === 0 ? (
+                <div className="py-8 text-center text-gray-400 dark:text-gray-500 bg-gray-50/70 dark:bg-sport-dark/40 rounded-xl border border-dashed border-gray-200 dark:border-gray-800">
+                  <p className="text-xs font-semibold">Tidak ada bukti pembayaran baru yang menunggu verifikasi.</p>
+                </div>
+              ) : (
+                <div className="space-y-5">
+                  {payments.filter(p => p.status === 'sedang_diverifikasi').map((pay) => {
+                    const associatedBooking = bookings.find(b => b.id === pay.bookingId);
+                    return (
+                      <div
+                        key={pay.id}
+                        className="p-5 bg-gray-50 dark:bg-sport-dark/60 rounded-2xl border border-amber-200/80 dark:border-amber-900/40 flex flex-col xl:flex-row gap-6 hover:border-amber-300 dark:hover:border-amber-800 transition"
+                      >
+                        <div className="flex-1 space-y-4">
+                          <div className="flex flex-wrap items-center gap-2 border-b border-gray-100 dark:border-gray-800/80 pb-3">
+                            <span className="px-2.5 py-0.5 bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-400 text-[10px] font-black uppercase tracking-wider rounded font-mono animate-pulse">
+                              Sedang Diverifikasi
                             </span>
-                          )}
-                        </div>
-                        
-                        <div className="text-xs text-gray-500 dark:text-gray-400 grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1 pt-1">
-                          <p>Penyewa: <strong className="text-gray-700 dark:text-gray-200">{book.userName}</strong> ({book.userEmail})</p>
-                          <p>No. Telp: <strong className="text-gray-700 dark:text-gray-200">{book.userPhone || '-'}</strong></p>
-                          <p>Tanggal Pesanan: <strong className="text-gray-700 dark:text-gray-200">{new Date(book.createdAt).toLocaleDateString('id-ID', {day: 'numeric', month: 'long', year: 'numeric'})}</strong></p>
-                          <p>Metode Bayar: <span className="font-semibold uppercase text-sport-navy dark:text-sport-green">{book.paymentMethod}</span></p>
-                        </div>
-                        
-                        <div className="mt-3.5 space-y-1.5 pl-3 border-l-2 border-sport-navy/20 dark:border-sport-green/30">
-                          <p className="text-[10px] text-gray-400 font-bold uppercase tracking-wider">Rincian Sewa Lapangan:</p>
-                          {book.details.map((d, i) => (
-                            <p key={i} className="text-xs text-gray-750 dark:text-gray-300 flex items-center gap-1.5">
-                              <span className="text-sport-green font-bold">✓</span> {d.courtName} {d.date && d.date !== '-' ? `• ${d.date} | Jam ${d.timeSlot}` : ''}
-                            </p>
-                          ))}
-                        </div>
-                        {book.notes && (
-                          <p className="text-xs text-gray-400 italic mt-1 bg-white dark:bg-sport-dark/50 p-2 rounded border border-gray-100 dark:border-gray-800">
-                            Catatan: {book.notes}
-                          </p>
-                        )}
-                      </div>
+                            <span className="text-xs text-gray-500 dark:text-gray-400 font-mono font-bold">
+                              Invoice: #{associatedBooking?.invoiceNumber || pay.bookingId}
+                            </span>
+                            {associatedBooking?.bookingType === 'membership' && (
+                              <span className="px-2 py-0.5 bg-purple-100 text-purple-700 dark:bg-purple-950/40 dark:text-purple-400 text-[10px] font-bold uppercase rounded font-mono">
+                                MEMBERSHIP
+                              </span>
+                            )}
+                          </div>
 
-                      <div className="flex flex-col items-start lg:items-end gap-3 shrink-0 w-full lg:w-auto pt-3 lg:pt-0 border-t lg:border-t-0 border-gray-200 dark:border-gray-800">
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs text-gray-400">Total Pembayaran:</span>
-                          <span className="text-base font-extrabold text-sport-navy dark:text-sport-green font-mono">Rp {book.finalAmount.toLocaleString('id-ID')}</span>
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                            <div className="space-y-1.5 bg-white dark:bg-sport-slate/60 p-3 rounded-xl border border-gray-100 dark:border-gray-800">
+                              <h4 className="text-[10px] font-bold uppercase text-gray-400 font-mono tracking-wider">Detail Struk Pengirim</h4>
+                              <p className="text-gray-650 dark:text-gray-300">Pengirim: <strong className="text-gray-850 dark:text-white">{pay.senderName}</strong></p>
+                              <p className="text-gray-650 dark:text-gray-300">Bank Asal: <strong className="text-gray-850 dark:text-white font-mono uppercase">{pay.senderBank}</strong></p>
+                              <p className="text-gray-650 dark:text-gray-300">Nominal Transfer: <strong className="text-sport-navy dark:text-sport-green font-mono font-black text-sm">Rp {pay.amountTransfer.toLocaleString('id-ID')}</strong></p>
+                              <p className="text-gray-650 dark:text-gray-300">Waktu: <span className="font-mono">{pay.transferDate} | {pay.transferTime}</span></p>
+                              {pay.notes && <p className="text-gray-500 italic">Catatan: "{pay.notes}"</p>}
+                            </div>
+
+                            <div className="space-y-1.5 bg-white dark:bg-sport-slate/60 p-3 rounded-xl border border-gray-100 dark:border-gray-800">
+                              <h4 className="text-[10px] font-bold uppercase text-gray-400 font-mono tracking-wider">Detail Pesanan Terkait</h4>
+                              {associatedBooking ? (
+                                <>
+                                  <p className="text-gray-650 dark:text-gray-300">Penyewa: <strong className="text-gray-850 dark:text-white">{associatedBooking.userName}</strong> ({associatedBooking.userPhone})</p>
+                                  <p className="text-gray-650 dark:text-gray-300">Total Tagihan: <span className="font-bold text-gray-700 dark:text-gray-300 font-mono">Rp {associatedBooking.finalAmount.toLocaleString('id-ID')}</span></p>
+                                  <div className="mt-1.5 pl-2 border-l border-sport-navy/20 dark:border-sport-green/30 space-y-0.5 text-[11px] text-gray-500">
+                                    {associatedBooking.details.map((d, i) => (
+                                      <p key={i}>• {d.courtName} ({d.date} | {d.timeSlot})</p>
+                                    ))}
+                                  </div>
+                                </>
+                              ) : (
+                                <p className="text-red-500 italic">Data booking terkait tidak ditemukan.</p>
+                              )}
+                            </div>
+                          </div>
                         </div>
 
-                        <div className="flex flex-wrap gap-2 w-full lg:w-auto">
-                          {/* Receipt review trigger */}
-                          {book.paymentProofUrl ? (
-                            <button
-                              onClick={() => setViewingReceiptUrl(book.paymentProofUrl || null)}
-                              className="px-3 py-1.5 bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 text-xs font-bold rounded-lg flex items-center gap-1 cursor-pointer border border-gray-200 dark:border-gray-700 transition-all"
-                            >
-                              <Eye className="w-4 h-4" /> Struk Bayar
-                            </button>
+                        <div className="w-full xl:w-72 flex flex-col justify-between gap-4 border-t xl:border-t-0 xl:border-l border-gray-100 dark:border-gray-800 xl:pt-0 xl:pl-6 pt-4 shrink-0">
+                          {pay.paymentProofUrl ? (
+                            <div className="relative group rounded-xl overflow-hidden border border-gray-200 dark:border-gray-800 h-32 bg-gray-100 dark:bg-sport-dark/50 flex items-center justify-center">
+                              <img src={pay.paymentProofUrl} alt="Bukti pembayaran" className="w-full h-full object-cover" />
+                              <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition flex items-center justify-center">
+                                <button
+                                  onClick={() => setViewingReceiptUrl(pay.paymentProofUrl || null)}
+                                  className="px-3 py-1.5 bg-white text-sport-navy rounded-lg text-xs font-bold flex items-center gap-1 shadow cursor-pointer"
+                                >
+                                  <Eye className="w-3.5 h-3.5" /> Lihat Perbesar
+                                </button>
+                              </div>
+                            </div>
                           ) : (
-                            <span className="text-[10px] text-red-500 font-bold p-2 italic shrink-0 self-center">Tanpa Unggah Bukti</span>
+                            <div className="h-32 bg-gray-100 dark:bg-sport-dark/50 border border-gray-200 dark:border-gray-800 rounded-xl flex items-center justify-center text-red-500 text-xs font-semibold">
+                              Tanpa Lampiran Bukti
+                            </div>
                           )}
 
-                          {book.status !== 'dikonfirmasi' && book.status !== 'selesai' && (
+                          <div className="space-y-2">
                             <button
-                              onClick={() => handleApproveBooking(book)}
-                              className="px-3 py-1.5 bg-green-600 hover:bg-green-500 text-white text-xs font-bold rounded-lg flex items-center gap-1 cursor-pointer transition-all shadow-sm"
+                              onClick={() => handleVerifyPaymentProof(pay.bookingId, 'pembayaran_diterima')}
+                              className="w-full py-2 bg-green-600 hover:bg-green-500 text-white font-extrabold text-xs rounded-xl flex items-center justify-center gap-1.5 shadow-sm transition cursor-pointer"
                             >
-                              <Check className="w-4 h-4" /> Setujui (Confirm)
+                              <Check className="w-4 h-4" /> Setujui &amp; Konfirmasi
                             </button>
-                          )}
 
-                          {book.status !== 'ditolak' && (
                             <button
-                              onClick={() => handleRejectBooking(book)}
-                              className="px-3 py-1.5 bg-red-600 hover:bg-red-500 text-white text-xs font-bold rounded-lg flex items-center gap-1 cursor-pointer transition-all shadow-sm"
-                            >
-                              <X className="w-4 h-4" /> Tolak (Reject)
-                            </button>
-                          )}
-                          
-                          {/* Reset status if needed */}
-                          {(book.status === 'dikonfirmasi' || book.status === 'selesai' || book.status === 'ditolak') && (
-                            <button
-                              onClick={async () => {
-                                if (window.confirm('Reset status pesanan ini kembali ke Pending / Belum Bayar?')) {
-                                  try {
-                                    const updated = { ...book, status: 'pending' as const };
-                                    const res = await API.updateBooking(updated);
-                                    setBookings(prev => prev.map(b => b.id === book.id ? res : b));
-                                    alert('Status pesanan berhasil dikembalikan ke Pending.');
-                                  } catch (err: any) {
-                                    alert(err.message);
-                                  }
-                                }
+                              onClick={() => {
+                                setRejectingPaymentId(rejectingPaymentId === pay.id ? null : pay.id);
+                                setRejectionInput('');
                               }}
-                              className="px-3 py-1.5 bg-gray-200 hover:bg-gray-350 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 text-[10px] font-bold rounded-lg cursor-pointer transition-all border border-transparent dark:border-gray-700"
+                              className="w-full py-2 bg-red-600 hover:bg-red-500 text-white font-extrabold text-xs rounded-xl flex items-center justify-center gap-1.5 shadow-sm transition cursor-pointer"
                             >
-                              Reset Status
+                              <X className="w-4 h-4" /> Tolak Pembayaran
                             </button>
-                          )}
+
+                            {rejectingPaymentId === pay.id && (
+                              <div className="p-3 bg-red-50 dark:bg-red-950/20 rounded-xl border border-red-200 dark:border-red-900/40 space-y-2 mt-2">
+                                <label className="block text-[10px] font-bold text-red-700 dark:text-red-400 uppercase tracking-wider">Alasan Penolakan (Wajib)</label>
+                                <textarea
+                                  value={rejectionInput}
+                                  onChange={e => setRejectionInput(e.target.value)}
+                                  placeholder="Contoh: Bukti transfer tidak terbaca / nominal kurang."
+                                  required
+                                  rows={2}
+                                  className="w-full p-2 bg-white dark:bg-sport-dark text-xs rounded border border-red-200 dark:border-red-900/60 focus:outline-none text-gray-850 dark:text-white resize-none"
+                                />
+                                <button
+                                  onClick={() => {
+                                    if (!rejectionInput.trim()) {
+                                      alert('Alasan penolakan wajib diisi!');
+                                      return;
+                                    }
+                                    handleVerifyPaymentProof(pay.bookingId, 'pembayaran_ditolak', rejectionInput);
+                                  }}
+                                  className="w-full py-1.5 bg-red-700 hover:bg-red-600 text-white font-bold text-[10px] rounded uppercase transition cursor-pointer"
+                                >
+                                  Konfirmasi Tolak Transaksi
+                                </button>
+                              </div>
+                            )}
+                          </div>
                         </div>
                       </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
 
-                    </div>
-                  );
-                })}
+            {/* All Orders & Processing Section */}
+            <div className="bg-white dark:bg-sport-slate rounded-2xl p-6 shadow-md border border-gray-100 dark:border-gray-800/80">
+              <div className="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-gray-100 dark:border-gray-800 pb-4 mb-6 gap-4">
+                <div>
+                  <h3 className="font-bold text-lg text-gray-900 dark:text-white">Daftar &amp; Pemrosesan Pesanan</h3>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Supervisi seluruh pesanan booking lapangan, status pembayaran, dan konfirmasi langsung ke akun customer.</p>
+                </div>
+                <div className="text-xs bg-sport-navy/5 dark:bg-sport-navy/20 px-3 py-1.5 rounded-lg border border-sport-navy/10 font-bold text-sport-navy dark:text-sport-green shrink-0">
+                  Total: {bookings.length} Pesanan | Pending Verifikasi: {bookings.filter(b => b.status === 'diproses' || b.status === 'sedang_diverifikasi').length}
+                </div>
               </div>
-            )}
+
+              {/* Filter and Search Bar */}
+              <div className="flex flex-col md:flex-row gap-4 mb-6">
+                <div className="flex-grow">
+                  <input
+                    type="text"
+                    placeholder="Cari berdasarkan No Invoice, Nama Penyewa, Lapangan..."
+                    value={bookingSearch}
+                    onChange={(e) => setBookingSearch(e.target.value)}
+                    className="w-full px-4 py-2.5 text-xs rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-sport-dark/50 text-gray-850 dark:text-white placeholder-gray-400 dark:placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-sport-navy dark:focus:ring-sport-green"
+                  />
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { value: 'all', label: 'Semua' },
+                    { value: 'diproses', label: 'Menunggu Verifikasi' },
+                    { value: 'pending', label: 'Belum Bayar' },
+                    { value: 'dikonfirmasi', label: 'Dikonfirmasi' },
+                    { value: 'ditolak', label: 'Ditolak' }
+                  ].map((chip) => {
+                    const count = chip.value === 'all'
+                      ? bookings.length
+                      : bookings.filter(b => matchesBookingFilter(b.status, chip.value)).length;
+                    return (
+                      <button
+                        key={chip.value}
+                        onClick={() => setBookingFilter(chip.value as any)}
+                        className={`px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                          bookingFilter === chip.value
+                            ? 'bg-sport-navy dark:bg-sport-navy-light text-white shadow-sm'
+                            : 'bg-gray-100 dark:bg-sport-dark text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-800'
+                        }`}
+                      >
+                        {chip.label} ({count})
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {filteredBookings.length === 0 ? (
+                <div className="py-20 text-center text-gray-400 dark:text-gray-500">
+                  <p className="text-xs">Tidak ada data pesanan yang cocok dengan kriteria pencarian.</p>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {filteredBookings.map((book) => {
+                    const latestPay = payments
+                      .filter(p => p.bookingId === book.id)
+                      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+                    const proofUrl = book.paymentProofUrl || latestPay?.paymentProofUrl || null;
+
+                    let statusBadgeStyle = '';
+                    let statusLabel = '';
+
+                    switch (book.status) {
+                      case 'pending':
+                      case 'menunggu_pembayaran':
+                        statusBadgeStyle = 'bg-yellow-100 text-yellow-800 dark:bg-yellow-950/40 dark:text-yellow-400 border border-yellow-200 dark:border-yellow-900/40';
+                        statusLabel = 'Belum Bayar';
+                        break;
+                      case 'diproses':
+                      case 'sedang_diverifikasi':
+                        statusBadgeStyle = 'bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-400 border border-amber-200 dark:border-amber-900/40 animate-pulse';
+                        statusLabel = 'Menunggu Verifikasi';
+                        break;
+                      case 'dikonfirmasi':
+                      case 'selesai':
+                      case 'booking_diproses':
+                      case 'booking_selesai':
+                      case 'pembayaran_diterima':
+                        statusBadgeStyle = 'bg-green-100 text-green-800 dark:bg-green-950/40 dark:text-green-400 border border-green-200 dark:border-green-900/40';
+                        statusLabel = 'Dikonfirmasi';
+                        break;
+                      case 'ditolak':
+                      case 'pembayaran_ditolak':
+                        statusBadgeStyle = 'bg-red-100 text-red-800 dark:bg-red-950/40 dark:text-red-400 border border-red-200 dark:border-red-900/40';
+                        statusLabel = 'Ditolak';
+                        break;
+                      case 'booking_dibatalkan':
+                        statusBadgeStyle = 'bg-gray-200 text-gray-700 dark:bg-gray-800 dark:text-gray-300 border border-gray-300 dark:border-gray-700';
+                        statusLabel = 'Dibatalkan';
+                        break;
+                      default:
+                        statusBadgeStyle = 'bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-400 border border-gray-200 dark:border-gray-750';
+                        statusLabel = book.status;
+                    }
+
+                    return (
+                      <div
+                        key={book.id}
+                        className="p-5 bg-gray-50 dark:bg-sport-dark/65 rounded-xl border border-gray-200/60 dark:border-gray-800 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 hover:border-gray-300 dark:hover:border-gray-700 transition-all duration-200"
+                      >
+                        <div className="space-y-1.5 flex-grow">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <strong className="text-sm font-mono text-gray-900 dark:text-white">{book.invoiceNumber}</strong>
+                            <span className={`px-2.5 py-0.5 text-[10px] font-bold uppercase rounded-full ${statusBadgeStyle}`}>
+                              {statusLabel}
+                            </span>
+                            {book.bookingType === 'membership' && (
+                              <span className="px-2 py-0.5 bg-purple-100 text-purple-700 dark:bg-purple-950/40 dark:text-purple-400 text-[10px] font-bold uppercase rounded font-mono">
+                                MEMBERSHIP
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="text-xs text-gray-500 dark:text-gray-400 grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1 pt-1">
+                            <p>Penyewa: <strong className="text-gray-700 dark:text-gray-200">{book.userName}</strong> ({book.userEmail})</p>
+                            <p>No. Telp: <strong className="text-gray-700 dark:text-gray-200">{book.userPhone || '-'}</strong></p>
+                            <p>Tanggal Pesanan: <strong className="text-gray-700 dark:text-gray-200">{new Date(book.createdAt).toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })}</strong></p>
+                            <p>Metode Bayar: <span className="font-semibold uppercase text-sport-navy dark:text-sport-green">{book.paymentMethod}</span></p>
+                          </div>
+
+                          {latestPay && (
+                            <div className="mt-2 p-2.5 rounded-lg bg-white dark:bg-sport-slate/50 border border-gray-100 dark:border-gray-800 text-[11px] flex flex-wrap gap-x-4 gap-y-1 text-gray-600 dark:text-gray-300">
+                              <span>Pengirim: <strong>{latestPay.senderName}</strong></span>
+                              <span>Bank: <strong className="uppercase font-mono">{latestPay.senderBank || '-'}</strong></span>
+                              <span>Transfer: <strong className="font-mono text-[#064E3B] dark:text-[#A3E635]">Rp {latestPay.amountTransfer.toLocaleString('id-ID')}</strong></span>
+                              <span className="font-mono text-gray-400">{latestPay.transferDate} | {latestPay.transferTime}</span>
+                              {latestPay.rejectionReason && (
+                                <span className="text-red-500 font-semibold w-full">Alasan penolakan: "{latestPay.rejectionReason}"</span>
+                              )}
+                            </div>
+                          )}
+
+                          <div className="mt-3.5 space-y-1.5 pl-3 border-l-2 border-sport-navy/20 dark:border-sport-green/30">
+                            <p className="text-[10px] text-gray-400 font-bold uppercase tracking-wider">Rincian Sewa Lapangan:</p>
+                            {book.details.map((d, i) => (
+                              <p key={i} className="text-xs text-gray-750 dark:text-gray-300 flex items-center gap-1.5">
+                                <span className="text-sport-green font-bold">✓</span> {d.courtName} {d.date && d.date !== '-' ? `• ${d.date} | Jam ${d.timeSlot}` : ''}
+                              </p>
+                            ))}
+                          </div>
+                          {(book.membershipDiscountAmount || book.voucherDiscountAmount || book.pointsAwarded || book.pointsRefunded) && (
+                            <div className="flex flex-wrap gap-2 mt-1 text-[10px] font-mono">
+                              {Boolean(book.membershipDiscountAmount) && (
+                                <span className="px-2 py-0.5 rounded bg-teal-50 text-teal-800 dark:bg-teal-950/40 dark:text-teal-300 border border-teal-200 dark:border-teal-800">
+                                  Diskon Member: -Rp {book.membershipDiscountAmount?.toLocaleString('id-ID')}
+                                </span>
+                              )}
+                              {Boolean(book.voucherDiscountAmount) && (
+                                <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                                  Voucher {book.voucherCodeUsed || ''}: -Rp {book.voucherDiscountAmount?.toLocaleString('id-ID')}
+                                </span>
+                              )}
+                              {Boolean(book.pointsAwarded) && (
+                                <span className="px-2 py-0.5 rounded bg-lime-50 text-lime-800 dark:bg-lime-950/40 dark:text-lime-300 border border-lime-200 dark:border-lime-800">
+                                  +{book.pointsAwarded} Poin Reward
+                                </span>
+                              )}
+                              {Boolean(book.pointsRefunded) && (
+                                <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-800 dark:bg-blue-950/40 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
+                                  Refund: +{book.pointsRefunded} Poin
+                                </span>
+                              )}
+                            </div>
+                          )}
+                          {book.cancelReason && (
+                            <p className="text-[11px] text-red-500 font-semibold mt-1">Alasan batal/tolak: {book.cancelReason}</p>
+                          )}
+                          {book.notes && (
+                            <p className="text-xs text-gray-400 italic mt-1 bg-white dark:bg-sport-dark/50 p-2 rounded border border-gray-100 dark:border-gray-800">
+                              Catatan: {book.notes}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex flex-col items-start lg:items-end gap-3 shrink-0 w-full lg:w-auto pt-3 lg:pt-0 border-t lg:border-t-0 border-gray-200 dark:border-gray-800">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs text-gray-400">Total Pembayaran:</span>
+                            <span className="text-base font-extrabold text-sport-navy dark:text-sport-green font-mono">Rp {book.finalAmount.toLocaleString('id-ID')}</span>
+                          </div>
+
+                          <div className="flex flex-wrap gap-2 w-full lg:w-auto">
+                            {proofUrl ? (
+                              <button
+                                onClick={() => setViewingReceiptUrl(proofUrl)}
+                                className="px-3 py-1.5 bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 text-xs font-bold rounded-lg flex items-center gap-1 cursor-pointer border border-gray-200 dark:border-gray-700 transition-all"
+                              >
+                                <Eye className="w-4 h-4" /> Struk Bayar
+                              </button>
+                            ) : (
+                              <span className="text-[10px] text-red-500 font-bold p-2 italic shrink-0 self-center">Tanpa Unggah Bukti</span>
+                            )}
+
+                            {!['dikonfirmasi', 'selesai', 'booking_diproses', 'booking_selesai', 'pembayaran_diterima', 'booking_dibatalkan'].includes(book.status) && (
+                              <button
+                                onClick={() => handleApproveBooking(book)}
+                                className="px-3 py-1.5 bg-green-600 hover:bg-green-500 text-white text-xs font-bold rounded-lg flex items-center gap-1 cursor-pointer transition-all shadow-sm"
+                              >
+                                <Check className="w-4 h-4" /> Setujui (Confirm)
+                              </button>
+                            )}
+
+                            {!['ditolak', 'pembayaran_ditolak', 'booking_dibatalkan'].includes(book.status) && (
+                              <button
+                                onClick={() => handleRejectBooking(book)}
+                                className="px-3 py-1.5 bg-red-600 hover:bg-red-500 text-white text-xs font-bold rounded-lg flex items-center gap-1 cursor-pointer transition-all shadow-sm"
+                              >
+                                <X className="w-4 h-4" /> Tolak (Reject)
+                              </button>
+                            )}
+
+                            {(book.status === 'dikonfirmasi' || book.status === 'selesai' || book.status === 'ditolak') && (
+                              <button
+                                onClick={async () => {
+                                  if (window.confirm('Reset status pesanan ini kembali ke Pending / Belum Bayar?')) {
+                                    try {
+                                      const updated = { ...book, status: 'pending' as const };
+                                      const res = await API.updateBooking(updated);
+                                      setBookings(prev => prev.map(b => b.id === book.id ? res : b));
+                                      alert('Status pesanan berhasil dikembalikan ke Pending.');
+                                    } catch (err: any) {
+                                      alert(err.message);
+                                    }
+                                  }
+                                }}
+                                className="px-3 py-1.5 bg-gray-200 hover:bg-gray-350 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 text-[10px] font-bold rounded-lg cursor-pointer transition-all border border-transparent dark:border-gray-700"
+                              >
+                                Reset Status
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -1511,7 +1834,7 @@ export default function DashboardAdmin({ user, onNavigate, courts, onRefreshCour
                 </div>
                 <div className="flex gap-2">
                   <div className="text-xs bg-amber-500/10 border border-amber-500/20 px-3 py-1.5 rounded-lg font-bold text-amber-600 dark:text-amber-400">
-                    Menunggu Verifikasi: {bookings.filter(b => b.bookingType === 'membership' && b.status === 'diproses').length} Permintaan
+                    Menunggu Verifikasi: {bookings.filter(b => b.bookingType === 'membership' && (b.status === 'diproses' || b.status === 'sedang_diverifikasi')).length} Permintaan
                   </div>
                 </div>
               </div>
@@ -1537,9 +1860,9 @@ export default function DashboardAdmin({ user, onNavigate, courts, onRefreshCour
                         .filter(b => b.bookingType === 'membership')
                         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
                         .map((req) => {
-                          const isPending = req.status === 'diproses';
-                          const isApproved = req.status === 'dikonfirmasi';
-                          const isRejected = req.status === 'ditolak';
+                          const isPending = req.status === 'diproses' || req.status === 'sedang_diverifikasi';
+                          const isApproved = ['dikonfirmasi', 'selesai', 'booking_diproses', 'booking_selesai', 'pembayaran_diterima'].includes(req.status);
+                          const isRejected = ['ditolak', 'pembayaran_ditolak', 'booking_dibatalkan'].includes(req.status);
 
                           return (
                             <div 
@@ -1632,6 +1955,32 @@ export default function DashboardAdmin({ user, onNavigate, courts, onRefreshCour
                     />
                   </div>
 
+                  {generatedReset && (
+                    <div className="p-4 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+                      <div className="space-y-1 text-xs">
+                        <p className="font-bold text-emerald-900 dark:text-emerald-300">Kode Reset Password Sekali Pakai — {generatedReset.userName}</p>
+                        <p className="text-emerald-700 dark:text-emerald-400 text-[11px]">Berikan kode ini secara langsung kepada {generatedReset.email}. Berlaku hingga {new Date(generatedReset.expiresAt).toLocaleString('id-ID')}.</p>
+                        <p className="font-mono text-base font-black tracking-widest text-[#064E3B] dark:text-[#A3E635] select-all">{generatedReset.code}</p>
+                      </div>
+                      <div className="flex gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => { navigator.clipboard?.writeText(generatedReset.code).catch(() => {}); }}
+                          className="px-3 py-1.5 bg-[#064E3B] text-white text-[11px] font-bold rounded-lg cursor-pointer"
+                        >
+                          Salin
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setGeneratedReset(null)}
+                          className="px-3 py-1.5 bg-white dark:bg-sport-dark border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 text-[11px] font-bold rounded-lg cursor-pointer"
+                        >
+                          Tutup
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {users.length === 0 ? (
                     <div className="py-20 text-center text-gray-400 dark:text-gray-500">
                       <p className="text-xs">Tidak ada data pengguna.</p>
@@ -1657,6 +2006,7 @@ export default function DashboardAdmin({ user, onNavigate, courts, onRefreshCour
                             )
                             .map((u) => {
                               const isPremium = u.membership && u.membership !== 'regular';
+                              const isExpired = u.membershipStatus === 'kedaluwarsa' || (isPremium && u.membershipExpiresAt && new Date(u.membershipExpiresAt).getTime() <= Date.now());
                               return (
                                 <tr key={u.id} className="hover:bg-gray-50/50 dark:hover:bg-sport-dark/30 transition-colors">
                                   <td className="py-3">
@@ -1680,45 +2030,70 @@ export default function DashboardAdmin({ user, onNavigate, courts, onRefreshCour
                                     </div>
                                   </td>
                                   <td className="py-3">
-                                    <span className={`text-[10px] px-2.5 py-0.5 rounded-full font-bold uppercase ${
-                                      u.membership === 'gold' 
-                                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-400'
-                                        : u.membership === 'silver'
-                                          ? 'bg-slate-100 text-slate-800 dark:bg-slate-800/60 dark:text-slate-300'
-                                          : u.membership === 'bronze'
-                                            ? 'bg-amber-700/10 text-amber-700 dark:bg-amber-700/20 dark:text-amber-600'
-                                            : 'bg-gray-100 text-gray-600 dark:bg-sport-dark dark:text-gray-400'
-                                    }`}>
-                                      {u.membership || 'REGULAR'}
-                                    </span>
+                                    <div className="flex flex-col items-start gap-1">
+                                      <span className={`text-[10px] px-2.5 py-0.5 rounded-full font-bold uppercase ${
+                                        u.membership === 'gold' 
+                                          ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-400'
+                                          : u.membership === 'silver'
+                                            ? 'bg-slate-100 text-slate-800 dark:bg-slate-800/60 dark:text-slate-300'
+                                            : u.membership === 'bronze'
+                                              ? 'bg-amber-700/10 text-amber-700 dark:bg-amber-700/20 dark:text-amber-600'
+                                              : 'bg-gray-100 text-gray-600 dark:bg-sport-dark dark:text-gray-400'
+                                      }`}>
+                                        {u.membership || 'REGULAR'}
+                                      </span>
+                                      {isPremium && (
+                                        <span className={`text-[9px] font-bold uppercase px-1.5 py-0.5 rounded ${
+                                          isExpired
+                                            ? 'bg-red-100 text-red-700 dark:bg-red-950/40 dark:text-red-400'
+                                            : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400'
+                                        }`}>
+                                          {isExpired ? 'Kedaluwarsa' : 'Aktif'}
+                                        </span>
+                                      )}
+                                    </div>
                                   </td>
                                   <td className="py-3 font-mono font-bold text-sport-navy dark:text-sport-green">
                                     {u.points.toLocaleString('id-ID')}
                                   </td>
-                                  <td className="py-3 text-[11px] text-gray-500 dark:text-gray-400 font-mono">
-                                    {isPremium 
-                                      ? (u.membershipExpiresAt 
-                                          ? new Date(u.membershipExpiresAt).toLocaleDateString('id-ID', { year: 'numeric', month: 'long', day: 'numeric' })
-                                          : 'Selamanya')
-                                      : '-'
-                                    }
+                                  <td className="py-3 text-[11px] text-gray-500 dark:text-gray-400 font-mono space-y-0.5">
+                                    {u.membershipActivatedAt && isPremium && (
+                                      <div className="text-[10px] text-gray-400">Aktif: {new Date(u.membershipActivatedAt).toLocaleDateString('id-ID')}</div>
+                                    )}
+                                    <div>
+                                      {isPremium 
+                                        ? (u.membershipExpiresAt 
+                                            ? new Date(u.membershipExpiresAt).toLocaleDateString('id-ID', { year: 'numeric', month: 'short', day: 'numeric' })
+                                            : 'Selamanya')
+                                        : '-'
+                                      }
+                                    </div>
                                   </td>
                                   <td className="py-3 text-right">
-                                    <button
-                                      onClick={() => {
-                                        setEditingUserForMembership(u);
-                                        setTargetUserMembership(u.membership || 'regular');
-                                        setTargetUserPoints(u.points || 0);
-                                        setTargetUserMembershipExpiresAt(
-                                          u.membershipExpiresAt 
-                                            ? new Date(u.membershipExpiresAt).toISOString().split('T')[0] 
-                                            : ''
-                                        );
-                                      }}
-                                      className="px-2.5 py-1.5 bg-sport-navy hover:bg-sport-navy/90 dark:bg-sport-navy-light dark:hover:bg-sport-navy text-white text-[10px] font-bold rounded-lg cursor-pointer transition-all inline-flex items-center gap-1 shadow-sm font-mono"
-                                    >
-                                      <Edit className="w-3 h-3" /> Atur Member
-                                    </button>
+                                    <div className="inline-flex flex-wrap justify-end gap-1.5">
+                                      <button
+                                        onClick={() => {
+                                          setEditingUserForMembership(u);
+                                          setTargetUserMembership(u.membership || 'regular');
+                                          setTargetUserPoints(u.points || 0);
+                                          setTargetUserMembershipExpiresAt(
+                                            u.membershipExpiresAt 
+                                              ? new Date(u.membershipExpiresAt).toISOString().split('T')[0] 
+                                              : ''
+                                          );
+                                        }}
+                                        className="px-2.5 py-1.5 bg-sport-navy hover:bg-sport-navy/90 dark:bg-sport-navy-light dark:hover:bg-sport-navy text-white text-[10px] font-bold rounded-lg cursor-pointer transition-all inline-flex items-center gap-1 shadow-sm font-mono"
+                                      >
+                                        <Edit className="w-3 h-3" /> Atur Member
+                                      </button>
+                                      <button
+                                        onClick={() => handleGenerateResetCode(u)}
+                                        className="px-2.5 py-1.5 bg-gray-100 hover:bg-gray-200 dark:bg-sport-dark dark:hover:bg-gray-800 text-gray-700 dark:text-gray-200 border border-gray-200 dark:border-gray-700 text-[10px] font-bold rounded-lg cursor-pointer transition-all font-mono"
+                                        title="Buat kode reset password 1x pakai"
+                                      >
+                                        Kode Reset
+                                      </button>
+                                    </div>
                                   </td>
                                 </tr>
                               );
@@ -1770,145 +2145,7 @@ export default function DashboardAdmin({ user, onNavigate, courts, onRefreshCour
           </div>
         )}
 
-        {/* 2.1 PEMBAYARAN MASUK TAB */}
-        {activeTab === 'payments' && (
-          <div className="bg-white dark:bg-sport-slate rounded-2xl p-6 shadow-md border border-gray-100 dark:border-gray-800/80 animate-in fade-in duration-300">
-            <div className="border-b border-gray-100 dark:border-gray-800 pb-4 mb-6">
-              <h3 className="font-bold text-lg text-gray-900 dark:text-white">Verifikasi Pembayaran Masuk</h3>
-              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Periksa bukti transfer dan detail booking pengguna untuk menyetujui atau menolak transaksi sewa lapangan.</p>
-            </div>
 
-            {payments.filter(p => p.status === 'sedang_diverifikasi').length === 0 ? (
-              <div className="py-20 text-center text-gray-400 dark:text-gray-500">
-                <span className="text-4xl block mb-2">📥</span>
-                <p className="text-xs font-semibold">Tidak ada bukti pembayaran baru yang menunggu verifikasi.</p>
-              </div>
-            ) : (
-              <div className="space-y-6">
-                {payments.filter(p => p.status === 'sedang_diverifikasi').map((pay) => {
-                  const associatedBooking = bookings.find(b => b.id === pay.bookingId);
-                  return (
-                    <div 
-                      key={pay.id} 
-                      className="p-5 bg-gray-50 dark:bg-sport-dark/60 rounded-2xl border border-gray-200 dark:border-gray-800 flex flex-col xl:flex-row gap-6 hover:border-gray-300 dark:hover:border-gray-700 transition"
-                    >
-                      {/* Left: Booking & Payment info */}
-                      <div className="flex-1 space-y-4">
-                        <div className="flex flex-wrap items-center gap-2 border-b border-gray-100 dark:border-gray-800/80 pb-3">
-                          <span className="px-2.5 py-0.5 bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-400 text-[10px] font-black uppercase tracking-wider rounded font-mono animate-pulse">
-                            Sedang Diverifikasi
-                          </span>
-                          <span className="text-xs text-gray-400 dark:text-gray-500 font-mono">Invoice: #{associatedBooking?.invoiceNumber || pay.bookingId}</span>
-                        </div>
-
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-                          {/* Payment Transfer details */}
-                          <div className="space-y-2 bg-white dark:bg-sport-slate/60 p-3 rounded-xl border border-gray-100 dark:border-gray-800">
-                            <h4 className="text-[10px] font-bold uppercase text-gray-400 font-mono tracking-wider">Detail Struk Pengirim</h4>
-                            <p className="text-gray-650 dark:text-gray-300">Pengirim: <strong className="text-gray-850 dark:text-white">{pay.senderName}</strong></p>
-                            <p className="text-gray-650 dark:text-gray-300">Bank Asal: <strong className="text-gray-850 dark:text-white font-mono uppercase">{pay.senderBank}</strong></p>
-                            <p className="text-gray-650 dark:text-gray-300">Nominal Transfer: <strong className="text-sport-navy dark:text-sport-green font-mono font-black text-sm">Rp {pay.amountTransfer.toLocaleString('id-ID')}</strong></p>
-                            <p className="text-gray-650 dark:text-gray-300">Waktu: <span className="font-mono">{pay.transferDate} | {pay.transferTime}</span></p>
-                            {pay.notes && <p className="text-gray-500 italic">Catatan: "{pay.notes}"</p>}
-                          </div>
-
-                          {/* Target Booking Details */}
-                          <div className="space-y-2 bg-white dark:bg-sport-slate/60 p-3 rounded-xl border border-gray-100 dark:border-gray-800">
-                            <h4 className="text-[10px] font-bold uppercase text-gray-400 font-mono tracking-wider">Detail Penyewaan Lapangan</h4>
-                            {associatedBooking ? (
-                              <>
-                                <p className="text-gray-650 dark:text-gray-300">Penyewa: <strong className="text-gray-850 dark:text-white">{associatedBooking.userName}</strong> ({associatedBooking.userPhone})</p>
-                                <p className="text-gray-650 dark:text-gray-300">Kategori: <span className="font-semibold uppercase">{associatedBooking.courtCategory}</span></p>
-                                <p className="text-gray-650 dark:text-gray-300">Total Tagihan: <span className="font-bold text-gray-700 dark:text-gray-300 font-mono">Rp {associatedBooking.finalAmount.toLocaleString('id-ID')}</span></p>
-                                <div className="mt-2 pl-2 border-l border-sport-navy/20 dark:border-sport-green/30 space-y-0.5 text-[11px] text-gray-500">
-                                  {associatedBooking.details.map((d, i) => (
-                                    <p key={i}>• {d.courtName} ({d.date} | {d.timeSlot})</p>
-                                  ))}
-                                </div>
-                              </>
-                            ) : (
-                              <p className="text-red-500 italic">Data booking sewa terkait tidak ditemukan.</p>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Right: Actions and zoom proof */}
-                      <div className="w-full xl:w-72 flex flex-col justify-between gap-4 border-t xl:border-t-0 xl:border-l border-gray-100 dark:border-gray-800 xl:pt-0 xl:pl-6 pt-4 shrink-0">
-                        {/* Struk image banner preview */}
-                        {pay.paymentProofUrl ? (
-                          <div className="relative group rounded-xl overflow-hidden border border-gray-200 dark:border-gray-800 h-32 bg-gray-100 dark:bg-sport-dark/50 flex items-center justify-center">
-                            <img src={pay.paymentProofUrl} alt="payment receipt proof" className="w-full h-full object-cover" />
-                            <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition flex items-center justify-center">
-                              <button 
-                                onClick={() => setViewingReceiptUrl(pay.paymentProofUrl || null)}
-                                className="px-3 py-1.5 bg-white text-sport-navy rounded-lg text-xs font-bold flex items-center gap-1 shadow"
-                              >
-                                <Eye className="w-3.5 h-3.5" /> Lihat Perbesar
-                              </button>
-                            </div>
-                          </div>
-                        ) : (
-                          <div className="h-32 bg-gray-100 dark:bg-sport-dark/50 border border-gray-200 dark:border-gray-800 rounded-xl flex items-center justify-center text-red-500 text-xs font-semibold">
-                            Tanpa Lampiran Bukti
-                          </div>
-                        )}
-
-                        {/* Action buttons */}
-                        <div className="space-y-2">
-                          <button 
-                            onClick={() => handleVerifyPaymentProof(pay.bookingId, 'pembayaran_diterima')}
-                            className="w-full py-2 bg-green-600 hover:bg-green-500 text-white font-extrabold text-xs rounded-xl flex items-center justify-center gap-1.5 shadow-sm transition cursor-pointer"
-                          >
-                            <Check className="w-4 h-4" /> Setujui Pembayaran (Approve)
-                          </button>
-                          
-                          <button 
-                            onClick={() => {
-                              setRejectingPaymentId(rejectingPaymentId === pay.id ? null : pay.id);
-                              setRejectionInput('');
-                            }}
-                            className="w-full py-2 bg-red-600 hover:bg-red-500 text-white font-extrabold text-xs rounded-xl flex items-center justify-center gap-1.5 shadow-sm transition cursor-pointer"
-                          >
-                            <X className="w-4 h-4" /> Tolak Pembayaran (Reject)
-                          </button>
-
-                          {/* Rejection Form inside payment card */}
-                          {rejectingPaymentId === pay.id && (
-                            <div className="p-3 bg-red-50 dark:bg-red-950/20 rounded-xl border border-red-200 dark:border-red-900/40 space-y-2 animate-in slide-in-from-top duration-250 mt-2">
-                              <label className="block text-[10px] font-bold text-red-700 dark:text-red-400 uppercase tracking-wider">Alasan Penolakan (Wajib)</label>
-                              <textarea 
-                                value={rejectionInput} 
-                                onChange={e => setRejectionInput(e.target.value)} 
-                                placeholder="Masukkan alasan, misal: Bukti transfer tidak terbaca / tidak valid." 
-                                required
-                                rows={2}
-                                className="w-full p-2 bg-white dark:bg-sport-dark text-xs rounded border border-red-200 dark:border-red-900/60 focus:outline-none text-gray-850 dark:text-white resize-none"
-                              />
-                              <button 
-                                onClick={() => {
-                                  if (!rejectionInput.trim()) {
-                                    alert('Alasan penolakan wajib diisi!');
-                                    return;
-                                  }
-                                  handleVerifyPaymentProof(pay.bookingId, 'pembayaran_ditolak', rejectionInput);
-                                }}
-                                className="w-full py-1.5 bg-red-700 hover:bg-red-650 text-white font-bold text-[10px] rounded uppercase transition"
-                              >
-                                Konfirmasi Tolak Transaksi
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
 
         {/* 2.2 RIWAYAT PEMBAYARAN TAB */}
         {activeTab === 'paymentsHistory' && (
@@ -2056,9 +2293,9 @@ export default function DashboardAdmin({ user, onNavigate, courts, onRefreshCour
                           {actionText}
                         </div>
                         <div className="space-y-1">
-                          <p className="text-xs font-medium text-gray-850 dark:text-white leading-relaxed">{log.message}</p>
+                          <p className="text-xs font-medium text-gray-850 dark:text-white leading-relaxed">{log.message || log.details}</p>
                           <div className="flex flex-wrap items-center gap-3 text-[10px] text-gray-400 font-mono">
-                            <span>Oleh: <strong className="text-gray-500 dark:text-gray-400">{log.operatorName}</strong></span>
+                            <span>Oleh: <strong className="text-gray-500 dark:text-gray-400">{log.operatorName || 'Admin'}</strong></span>
                             <span>•</span>
                             <span>{new Date(log.createdAt).toLocaleString('id-ID')}</span>
                           </div>
@@ -2345,7 +2582,7 @@ export default function DashboardAdmin({ user, onNavigate, courts, onRefreshCour
                   </button>
                   <button
                     type="submit"
-                    className="px-5 py-2 bg-sport-green hover:bg-sport-green-bright text-sport-dark font-extrabold text-xs rounded-xl shadow-md cursor-pointer"
+                    className="px-5 py-2 bg-[#A3E635] hover:bg-[#BEF264] text-[#064E3B] font-bold text-xs rounded-full shadow-sm cursor-pointer"
                   >
                     Simpan Lapangan
                   </button>
@@ -2401,90 +2638,315 @@ export default function DashboardAdmin({ user, onNavigate, courts, onRefreshCour
           </div>
         )}
 
-        {/* 4. KELOLA VOUCHER TAB */}
+        {/* 4. KELOLA VOUCHER & REWARD TAB */}
         {activeTab === 'vouchers' && (
-          <div className="bg-white dark:bg-sport-slate rounded-2xl p-6 shadow-md border border-gray-100 dark:border-gray-800/80 animate-in fade-in duration-300 flex flex-col gap-6">
-            <div className="flex justify-between items-center border-b border-gray-100 dark:border-gray-800 pb-3">
-              <h3 className="font-bold text-lg text-gray-900 dark:text-white">Kelola Voucher Promo</h3>
-              {!isAddingVoucher && (
-                <button
-                  onClick={() => setIsAddingVoucher(true)}
-                  className="px-4 py-2 bg-sport-navy dark:bg-sport-navy-light text-white rounded-xl text-xs font-bold shadow-md hover:bg-sport-navy-light flex items-center gap-1 hover:scale-105 transition-all cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" /> Tambah Voucher
+          <div className="space-y-6 animate-in fade-in duration-300">
+            <div className="bg-white dark:bg-sport-slate rounded-2xl p-6 shadow-md border border-gray-100 dark:border-gray-800/80 flex flex-col gap-6">
+              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-gray-100 dark:border-gray-800 pb-3">
+                <div>
+                  <h3 className="font-bold text-lg text-gray-900 dark:text-white">Kelola Voucher Promo &amp; Tukar Poin</h3>
+                  <p className="text-xs text-gray-500 mt-0.5">Atur kode promo, kuota, masa berlaku, dan katalog penukaran poin pelanggan.</p>
+                </div>
+                {!isAddingVoucher && (
+                  <button
+                    onClick={() => { resetVoucherForm(); setIsAddingVoucher(true); }}
+                    className="px-4 py-2 bg-sport-navy dark:bg-sport-navy-light text-white rounded-xl text-xs font-bold shadow-md hover:bg-sport-navy-light flex items-center gap-1 transition-all cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" /> Tambah Voucher
+                  </button>
+                )}
+              </div>
+
+              {isAddingVoucher && (
+                <form onSubmit={handleSaveVoucher} className="p-4 bg-gray-50 dark:bg-sport-dark rounded-xl border border-gray-200/60 dark:border-gray-800 flex flex-col gap-4">
+                  <h4 className="text-xs font-bold text-gray-400 uppercase font-mono tracking-wider">
+                    {editingVoucher ? `Edit Voucher ${editingVoucher.code}` : 'Tambah Kupon Baru'}
+                  </h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div>
+                      <label className="text-xs font-bold text-gray-400 block mb-1">Kode Voucher:</label>
+                      <input
+                        type="text"
+                        value={vCode}
+                        onChange={(e) => setVCode(e.target.value)}
+                        required
+                        placeholder="e.g. UTMLUNAS"
+                        className="w-full bg-white dark:bg-sport-slate border border-gray-200 dark:border-gray-700 rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:border-sport-navy text-gray-800 dark:text-white uppercase font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-bold text-gray-400 block mb-1">Tipe Diskon:</label>
+                      <select
+                        value={vDiscountType}
+                        onChange={(e) => setVDiscountType(e.target.value as 'flat' | 'percent')}
+                        className="w-full bg-white dark:bg-sport-slate border border-gray-200 dark:border-gray-700 rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:border-sport-navy text-gray-800 dark:text-white"
+                      >
+                        <option value="flat">Nominal Flat (Rp)</option>
+                        <option value="percent">Persentase (%)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-xs font-bold text-gray-400 block mb-1">
+                        {vDiscountType === 'percent' ? 'Nilai Persen (%):' : 'Nilai Potongan (Rp):'}
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={vDiscountType === 'percent' ? 100 : undefined}
+                        value={vValue}
+                        onChange={(e) => setVValue(Number(e.target.value))}
+                        required
+                        className="w-full bg-white dark:bg-sport-slate border border-gray-200 dark:border-gray-700 rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:border-sport-navy text-gray-800 dark:text-white font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-bold text-gray-400 block mb-1">Min. Belanja (Rp):</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={vMin}
+                        onChange={(e) => setVMin(Number(e.target.value))}
+                        required
+                        className="w-full bg-white dark:bg-sport-slate border border-gray-200 dark:border-gray-700 rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:border-sport-navy text-gray-800 dark:text-white font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-bold text-gray-400 block mb-1">Maks. Diskon (Rp, opsional):</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={vMaxDiscount}
+                        onChange={(e) => setVMaxDiscount(e.target.value)}
+                        placeholder="Tanpa batas"
+                        className="w-full bg-white dark:bg-sport-slate border border-gray-200 dark:border-gray-700 rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:border-sport-navy text-gray-800 dark:text-white font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-bold text-gray-400 block mb-1">Kuota Pakai (opsional):</label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={vQuota}
+                        onChange={(e) => setVQuota(e.target.value)}
+                        placeholder="Tanpa batas"
+                        className="w-full bg-white dark:bg-sport-slate border border-gray-200 dark:border-gray-700 rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:border-sport-navy text-gray-800 dark:text-white font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-bold text-gray-400 block mb-1">Masa Berlaku (opsional):</label>
+                      <input
+                        type="date"
+                        value={vExpiresAt}
+                        onChange={(e) => setVExpiresAt(e.target.value)}
+                        className="w-full bg-white dark:bg-sport-slate border border-gray-200 dark:border-gray-700 rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:border-sport-navy text-gray-800 dark:text-white font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-bold text-gray-400 block mb-1">Status:</label>
+                      <select
+                        value={vStatus}
+                        onChange={(e) => setVStatus(e.target.value as 'aktif' | 'expired')}
+                        className="w-full bg-white dark:bg-sport-slate border border-gray-200 dark:border-gray-700 rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:border-sport-navy text-gray-800 dark:text-white"
+                      >
+                        <option value="aktif">Aktif</option>
+                        <option value="expired">Nonaktif / Expired</option>
+                      </select>
+                    </div>
+                    <div className="flex flex-col justify-center gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs font-bold text-gray-600 dark:text-gray-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={vIsRedeemable}
+                          onChange={(e) => setVIsRedeemable(e.target.checked)}
+                          className="rounded"
+                        />
+                        Bisa ditukar dengan Poin
+                      </label>
+                      {vIsRedeemable && (
+                        <input
+                          type="number"
+                          min={1}
+                          value={vPointsRequired}
+                          onChange={(e) => setVPointsRequired(Number(e.target.value))}
+                          placeholder="Jumlah poin dibutuhkan"
+                          className="w-full bg-white dark:bg-sport-slate border border-gray-200 dark:border-gray-700 rounded-xl px-3 py-1.5 text-xs font-mono text-gray-800 dark:text-white"
+                        />
+                      )}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-bold text-gray-400 block mb-1">Deskripsi Voucher:</label>
+                    <input
+                      type="text"
+                      value={vDesc}
+                      onChange={(e) => setVDesc(e.target.value)}
+                      required
+                      placeholder="e.g. Potongan flat Rp 20.000 untuk transaksi minimal Rp 100.000."
+                      className="w-full bg-white dark:bg-sport-slate border border-gray-200 dark:border-gray-700 rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:border-sport-navy text-gray-800 dark:text-white"
+                    />
+                  </div>
+
+                  <div className="flex justify-end gap-2 border-t border-gray-200/60 dark:border-gray-800 pt-3">
+                    <button type="button" onClick={resetVoucherForm} className="px-4 py-2 bg-white dark:bg-sport-slate hover:bg-gray-100 text-xs rounded-lg border border-gray-200 dark:border-gray-700 cursor-pointer">Batal</button>
+                    <button type="submit" className="px-5 py-2 bg-[#A3E635] hover:bg-[#BEF264] text-[#064E3B] text-xs font-bold rounded-full cursor-pointer">
+                      {editingVoucher ? 'Simpan Perubahan' : 'Aktifkan Voucher'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {vouchers.map((v) => (
+                  <div key={v.id} className="p-4 bg-gray-50 dark:bg-sport-dark/50 rounded-xl border border-gray-200/60 dark:border-gray-800/80 flex flex-col gap-3 text-sm">
+                    <div className="flex justify-between items-start gap-3">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-sm font-black font-mono text-sport-navy dark:text-sport-green-bright bg-sport-navy/5 dark:bg-sport-green/10 px-2 py-0.5 rounded">{v.code}</span>
+                          <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${v.status === 'aktif' ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400' : 'bg-red-100 text-red-700 dark:bg-red-950/40 dark:text-red-400'}`}>
+                            {v.status}
+                          </span>
+                          {v.isRedeemable && (
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 font-mono">
+                              Tukar: {v.pointsRequired || 0} Poin
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-gray-500 dark:text-gray-400">{v.description}</p>
+                        <div className="text-[10px] text-gray-400 font-mono flex flex-wrap gap-x-3 gap-y-0.5">
+                          <span>Min: Rp {v.minPurchase.toLocaleString('id-ID')}</span>
+                          {v.maxDiscount ? <span>Maks: Rp {v.maxDiscount.toLocaleString('id-ID')}</span> : null}
+                          <span>Pakai: {v.usedCount || 0}{typeof v.quota === 'number' ? ` / ${v.quota}` : ''}</span>
+                          {v.expiresAt ? <span>Exp: {new Date(v.expiresAt).toLocaleDateString('id-ID')}</span> : null}
+                        </div>
+                      </div>
+                      <span className="text-xs font-extrabold text-red-500 font-mono shrink-0">
+                        {v.discountType === 'percent' ? `-${v.value}%` : `-Rp ${v.value.toLocaleString('id-ID')}`}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-2 pt-2 border-t border-gray-200/60 dark:border-gray-800">
+                      <button onClick={() => handleEditVoucher(v)} className="px-2.5 py-1 bg-white dark:bg-sport-slate border border-gray-200 dark:border-gray-700 rounded-lg text-[10px] font-bold text-gray-700 dark:text-gray-200 cursor-pointer flex items-center gap-1">
+                        <Edit className="w-3 h-3" /> Edit
+                      </button>
+                      <button onClick={() => handleToggleVoucherStatus(v)} className="px-2.5 py-1 bg-gray-100 dark:bg-gray-800 rounded-lg text-[10px] font-bold text-gray-700 dark:text-gray-200 cursor-pointer">
+                        {v.status === 'aktif' ? 'Nonaktifkan' : 'Aktifkan'}
+                      </button>
+                      <button onClick={() => handleDeleteVoucher(v.id)} className="px-2.5 py-1 bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 rounded-lg text-[10px] font-bold cursor-pointer flex items-center gap-1 ml-auto">
+                        <Trash2 className="w-3 h-3" /> Hapus
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Reward Points Settings */}
+            <form onSubmit={handleSaveRewardSettings} className="bg-white dark:bg-sport-slate rounded-2xl p-6 shadow-md border border-gray-100 dark:border-gray-800/80 space-y-4">
+              <div className="border-b border-gray-100 dark:border-gray-800 pb-3">
+                <h4 className="font-bold text-base text-gray-900 dark:text-white">Pengaturan Aturan Reward Poin</h4>
+                <p className="text-xs text-gray-500 mt-0.5">Nilai ini langsung digunakan backend saat verifikasi pembayaran, registrasi, referral, pembatalan, dan batas booking.</p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
+                <div>
+                  <label className="font-bold text-gray-400 block mb-1">Nominal per 1 Poin Dasar (Rp):</label>
+                  <input type="number" min={100} step={100} value={rewardSettings.rupiahPerPoint} onChange={e => setRewardSettings(s => ({ ...s, rupiahPerPoint: Number(e.target.value) }))} className="w-full bg-gray-50 dark:bg-sport-dark border border-gray-200 dark:border-gray-700 rounded-xl px-3 py-2 font-mono text-gray-800 dark:text-white" />
+                </div>
+                <div>
+                  <label className="font-bold text-gray-400 block mb-1">Bonus Poin Daftar Baru:</label>
+                  <input type="number" min={0} value={rewardSettings.registerBonusPoints} onChange={e => setRewardSettings(s => ({ ...s, registerBonusPoints: Number(e.target.value) }))} className="w-full bg-gray-50 dark:bg-sport-dark border border-gray-200 dark:border-gray-700 rounded-xl px-3 py-2 font-mono text-gray-800 dark:text-white" />
+                </div>
+                <div>
+                  <label className="font-bold text-gray-400 block mb-1">Bonus Poin Referral (Pengajak):</label>
+                  <input type="number" min={0} value={rewardSettings.referrerBonusPoints} onChange={e => setRewardSettings(s => ({ ...s, referrerBonusPoints: Number(e.target.value) }))} className="w-full bg-gray-50 dark:bg-sport-dark border border-gray-200 dark:border-gray-700 rounded-xl px-3 py-2 font-mono text-gray-800 dark:text-white" />
+                </div>
+                <div>
+                  <label className="font-bold text-gray-400 block mb-1">Bonus Poin Referral (Pengguna Baru):</label>
+                  <input type="number" min={0} value={rewardSettings.referralBonusPoints} onChange={e => setRewardSettings(s => ({ ...s, referralBonusPoints: Number(e.target.value) }))} className="w-full bg-gray-50 dark:bg-sport-dark border border-gray-200 dark:border-gray-700 rounded-xl px-3 py-2 font-mono text-gray-800 dark:text-white" />
+                </div>
+                <div>
+                  <label className="font-bold text-gray-400 block mb-1">Bonus Aktivasi Bronze / Silver / Gold:</label>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <input type="number" min={0} value={rewardSettings.bronzeBonusPoints} onChange={e => setRewardSettings(s => ({ ...s, bronzeBonusPoints: Number(e.target.value) }))} title="Bronze" className="w-full bg-gray-50 dark:bg-sport-dark border border-gray-200 dark:border-gray-700 rounded-xl px-2 py-2 font-mono text-gray-800 dark:text-white" />
+                    <input type="number" min={0} value={rewardSettings.silverBonusPoints} onChange={e => setRewardSettings(s => ({ ...s, silverBonusPoints: Number(e.target.value) }))} title="Silver" className="w-full bg-gray-50 dark:bg-sport-dark border border-gray-200 dark:border-gray-700 rounded-xl px-2 py-2 font-mono text-gray-800 dark:text-white" />
+                    <input type="number" min={0} value={rewardSettings.goldBonusPoints} onChange={e => setRewardSettings(s => ({ ...s, goldBonusPoints: Number(e.target.value) }))} title="Gold" className="w-full bg-gray-50 dark:bg-sport-dark border border-gray-200 dark:border-gray-700 rounded-xl px-2 py-2 font-mono text-gray-800 dark:text-white" />
+                  </div>
+                </div>
+                <div>
+                  <label className="font-bold text-gray-400 block mb-1">Pengali Poin (Bronze / Silver / Gold):</label>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <input type="number" min={1} step={0.1} value={rewardSettings.bronzeMultiplier} onChange={e => setRewardSettings(s => ({ ...s, bronzeMultiplier: Number(e.target.value) }))} title="Bronze" className="w-full bg-gray-50 dark:bg-sport-dark border border-gray-200 dark:border-gray-700 rounded-xl px-2 py-2 font-mono text-gray-800 dark:text-white" />
+                    <input type="number" min={1} step={0.1} value={rewardSettings.silverMultiplier} onChange={e => setRewardSettings(s => ({ ...s, silverMultiplier: Number(e.target.value) }))} title="Silver" className="w-full bg-gray-50 dark:bg-sport-dark border border-gray-200 dark:border-gray-700 rounded-xl px-2 py-2 font-mono text-gray-800 dark:text-white" />
+                    <input type="number" min={1} step={0.1} value={rewardSettings.goldMultiplier} onChange={e => setRewardSettings(s => ({ ...s, goldMultiplier: Number(e.target.value) }))} title="Gold" className="w-full bg-gray-50 dark:bg-sport-dark border border-gray-200 dark:border-gray-700 rounded-xl px-2 py-2 font-mono text-gray-800 dark:text-white" />
+                  </div>
+                </div>
+                <div>
+                  <label className="font-bold text-gray-400 block mb-1">Refund Pembatalan ke Poin (%):</label>
+                  <input type="number" min={0} max={100} value={rewardSettings.cancelRefundPercent} onChange={e => setRewardSettings(s => ({ ...s, cancelRefundPercent: Number(e.target.value) }))} className="w-full bg-gray-50 dark:bg-sport-dark border border-gray-200 dark:border-gray-700 rounded-xl px-3 py-2 font-mono text-gray-800 dark:text-white" />
+                </div>
+                <div>
+                  <label className="font-bold text-gray-400 block mb-1">Masa Berlaku Voucher Tukar (Hari):</label>
+                  <input type="number" min={1} value={rewardSettings.defaultVoucherExpiryDays} onChange={e => setRewardSettings(s => ({ ...s, defaultVoucherExpiryDays: Number(e.target.value) }))} className="w-full bg-gray-50 dark:bg-sport-dark border border-gray-200 dark:border-gray-700 rounded-xl px-3 py-2 font-mono text-gray-800 dark:text-white" />
+                </div>
+                <div>
+                  <label className="font-bold text-gray-400 block mb-1">Batas Booking Reguler (H+Hari):</label>
+                  <input type="number" min={1} max={30} value={rewardSettings.regularPriorityDays} onChange={e => setRewardSettings(s => ({ ...s, regularPriorityDays: Number(e.target.value) }))} className="w-full bg-gray-50 dark:bg-sport-dark border border-gray-200 dark:border-gray-700 rounded-xl px-3 py-2 font-mono text-gray-800 dark:text-white" />
+                </div>
+              </div>
+              <div className="flex justify-end">
+                <button type="submit" disabled={isSavingRewards} className="px-5 py-2 bg-[#064E3B] hover:bg-[#0F766E] text-white text-xs font-bold rounded-full cursor-pointer disabled:opacity-60">
+                  {isSavingRewards ? 'Menyimpan...' : 'Simpan Aturan Reward'}
                 </button>
+              </div>
+            </form>
+
+            {/* Redeemed Customer Vouchers History */}
+            <div className="bg-white dark:bg-sport-slate rounded-2xl p-6 shadow-md border border-gray-100 dark:border-gray-800/80 space-y-4">
+              <div className="border-b border-gray-100 dark:border-gray-800 pb-3 flex justify-between items-center">
+                <h4 className="font-bold text-base text-gray-900 dark:text-white">Riwayat Penukaran Voucher Customer</h4>
+                <span className="text-xs font-mono text-gray-400">{customerVouchers.length} voucher</span>
+              </div>
+              {customerVouchers.length === 0 ? (
+                <p className="text-xs text-gray-400 text-center py-6">Belum ada customer yang menukar poin menjadi voucher.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-gray-100 dark:border-gray-800 text-[10px] font-bold text-gray-400 uppercase font-mono">
+                        <th className="py-2 pr-3">Kode Unik</th>
+                        <th className="py-2 pr-3">Customer</th>
+                        <th className="py-2 pr-3">Potongan</th>
+                        <th className="py-2 pr-3">Poin Ditukar</th>
+                        <th className="py-2 pr-3">Status</th>
+                        <th className="py-2">Berlaku Hingga</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100 dark:divide-gray-800/60">
+                      {customerVouchers.map(cv => {
+                        const owner = users.find(u => u.id === cv.userId);
+                        return (
+                          <tr key={cv.id}>
+                            <td className="py-2.5 pr-3 font-mono font-bold text-[#064E3B] dark:text-[#A3E635]">{cv.code}</td>
+                            <td className="py-2.5 pr-3">{owner ? owner.name : cv.userId}</td>
+                            <td className="py-2.5 pr-3 font-mono">{cv.discountType === 'percent' ? `${cv.value}%` : `Rp ${cv.value.toLocaleString('id-ID')}`}</td>
+                            <td className="py-2.5 pr-3 font-mono">{cv.pointsSpent} pts</td>
+                            <td className="py-2.5 pr-3">
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                cv.status === 'aktif'
+                                  ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400'
+                                  : cv.status === 'digunakan'
+                                    ? 'bg-blue-100 text-blue-700 dark:bg-blue-950/40 dark:text-blue-400'
+                                    : 'bg-red-100 text-red-700 dark:bg-red-950/40 dark:text-red-400'
+                              }`}>{cv.status}</span>
+                            </td>
+                            <td className="py-2.5 font-mono text-gray-500">{cv.expiresAt ? new Date(cv.expiresAt).toLocaleDateString('id-ID') : '-'}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
               )}
             </div>
-
-            {isAddingVoucher && (
-              <form onSubmit={handleAddVoucher} className="p-4 bg-gray-50 dark:bg-sport-dark rounded-xl border border-gray-200/60 dark:border-gray-800 flex flex-col gap-4">
-                <h4 className="text-xs font-bold text-gray-400 uppercase font-mono tracking-wider">Tambah Kupon Baru</h4>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <div>
-                    <label className="text-xs font-bold text-gray-400 block mb-1">Kode Voucher:</label>
-                    <input 
-                      type="text" 
-                      value={vCode}
-                      onChange={(e) => setVCode(e.target.value)}
-                      required
-                      placeholder="e.g. UTMLUNAS"
-                      className="w-full bg-white dark:bg-sport-slate border border-gray-200 dark:border-gray-700 rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:border-sport-navy text-gray-800 dark:text-white uppercase font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs font-bold text-gray-400 block mb-1">Nilai Potongan (Rp):</label>
-                    <input 
-                      type="number" 
-                      value={vValue}
-                      onChange={(e) => setVValue(Number(e.target.value))}
-                      required
-                      className="w-full bg-white dark:bg-sport-slate border border-gray-200 dark:border-gray-700 rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:border-sport-navy text-gray-800 dark:text-white font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs font-bold text-gray-400 block mb-1">Min. Belanja (Rp):</label>
-                    <input 
-                      type="number" 
-                      value={vMin}
-                      onChange={(e) => setVMin(Number(e.target.value))}
-                      required
-                      className="w-full bg-white dark:bg-sport-slate border border-gray-200 dark:border-gray-700 rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:border-sport-navy text-gray-800 dark:text-white font-mono"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="text-xs font-bold text-gray-400 block mb-1">Deskripsi Voucher:</label>
-                  <input 
-                    type="text" 
-                    value={vDesc}
-                    onChange={(e) => setVDesc(e.target.value)}
-                    required
-                    placeholder="e.g. Potongan flat Rp 20.000 untuk pengguna baru."
-                    className="w-full bg-white dark:bg-sport-slate border border-gray-200 dark:border-gray-700 rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:border-sport-navy text-gray-800 dark:text-white"
-                  />
-                </div>
-
-                <div className="flex justify-end gap-2 border-t border-gray-200/60 dark:border-gray-800 pt-3">
-                  <button type="button" onClick={() => setIsAddingVoucher(false)} className="px-4 py-2 bg-white dark:bg-sport-slate hover:bg-gray-100 text-xs rounded-lg border border-gray-200 dark:border-gray-700 cursor-pointer">Batal</button>
-                  <button type="submit" className="px-5 py-2 bg-sport-green text-sport-dark text-xs font-extrabold rounded-lg cursor-pointer">Aktifkan Voucher</button>
-                </div>
-              </form>
-            )}
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {vouchers.map((v) => (
-                <div key={v.id} className="p-4 bg-gray-50 dark:bg-sport-dark/50 rounded-xl border border-gray-200/60 dark:border-gray-800/80 flex justify-between items-center text-sm">
-                  <div>
-                    <span className="text-sm font-black font-mono text-sport-navy dark:text-sport-green-bright bg-sport-navy/5 dark:bg-sport-green/10 px-2 py-0.5 rounded">{v.code}</span>
-                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">{v.description}</p>
-                    <p className="text-[10px] text-gray-400 font-mono mt-1">Min. Pembelian: Rp {v.minPurchase.toLocaleString('id-ID')}</p>
-                  </div>
-                  <span className="text-xs font-extrabold text-red-500 font-mono shrink-0">-Rp {v.value.toLocaleString('id-ID')}</span>
-                </div>
-              ))}
-            </div>
-
           </div>
         )}
 
@@ -3627,7 +4089,7 @@ export default function DashboardAdmin({ user, onNavigate, courts, onRefreshCour
                 <div className="border-t border-gray-150 dark:border-gray-800 pt-5 flex justify-end">
                   <button 
                     type="submit"
-                    className="px-5 py-2.5 bg-sport-green hover:bg-sport-green-bright text-sport-dark font-extrabold text-xs rounded-xl shadow-md hover:scale-105 transition-all cursor-pointer"
+                    className="px-5 py-2.5 bg-[#A3E635] hover:bg-[#BEF264] text-[#064E3B] font-bold text-xs rounded-full shadow-sm transition-all cursor-pointer"
                   >
                     Simpan Profil Admin
                   </button>
@@ -3708,11 +4170,18 @@ export default function DashboardAdmin({ user, onNavigate, courts, onRefreshCour
                               : 'bg-white dark:bg-sport-slate border-gray-100 dark:border-gray-800 hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-300'
                           }`}
                         >
-                          <div className="flex justify-between items-center">
-                            <span className="font-bold text-xs truncate max-w-[130px]">{session.userName}</span>
-                            <span className={`text-[9px] font-mono ${selectedChatUserId === session.userId ? 'text-gray-300' : 'text-gray-400'}`}>
-                              {new Date(session.timestamp).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}
-                            </span>
+                          <div className="flex justify-between items-center gap-2">
+                            <span className="font-bold text-xs truncate max-w-[120px]">{session.userName}</span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {session.unreadCount > 0 && (
+                                <span className="px-1.5 py-0.5 bg-[#A3E635] text-[#064E3B] text-[9px] font-black rounded-full leading-none">
+                                  {session.unreadCount}
+                                </span>
+                              )}
+                              <span className={`text-[9px] font-mono ${selectedChatUserId === session.userId ? 'text-gray-300' : 'text-gray-400'}`}>
+                                {new Date(session.timestamp).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}
+                              </span>
+                            </div>
                           </div>
                           <p className={`text-[11px] truncate max-w-[190px] ${selectedChatUserId === session.userId ? 'text-gray-200' : 'text-gray-500'}`}>
                             {session.lastMessage}
@@ -3750,7 +4219,7 @@ export default function DashboardAdmin({ user, onNavigate, courts, onRefreshCour
                               key={c.id}
                               className={`max-w-[80%] rounded-2xl p-3 text-xs leading-relaxed flex flex-col gap-1 ${
                                 isMe
-                                  ? 'bg-sport-green text-sport-dark self-end rounded-tr-none'
+                                  ? 'bg-[#064E3B] text-white self-end rounded-tr-none'
                                   : 'bg-gray-100 dark:bg-sport-slate text-gray-800 dark:text-gray-100 self-start rounded-tl-none'
                               }`}
                             >
@@ -3997,7 +4466,7 @@ export default function DashboardAdmin({ user, onNavigate, courts, onRefreshCour
               {/* Membership Expiration Date */}
               <div className="space-y-1">
                 <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider font-mono block">
-                  Masa Berlaku Premium (Kosongkan jika aktif selamanya):
+                  Masa Berlaku Premium (Kosongkan = +30 hari otomatis):
                 </label>
                 <input
                   type="date"

@@ -4,7 +4,7 @@
  */
 
 import React, { useState } from 'react';
-import { MapPin, Phone, Mail, Instagram, Facebook, Youtube, Send } from 'lucide-react';
+import { MapPin, Phone, Mail, Clock, Instagram, Facebook, Youtube, Send } from 'lucide-react';
 import { AppSettings } from '../types';
 
 interface FooterProps {
@@ -18,160 +18,191 @@ export default function Footer({ onNavigate, settings }: FooterProps) {
 
   const handleSubscribe = (e: React.FormEvent) => {
     e.preventDefault();
-    if (email) {
+    if (email.trim()) {
       setSubscribed(true);
       setEmail('');
-      setTimeout(() => setSubscribed(false), 3000);
+      setTimeout(() => setSubscribed(false), 3500);
     }
   };
 
-  const handleLinkClick = (view: string) => {
-    onNavigate(view);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-  const brandTitle = settings?.brandName || "UTM Sport Center";
-  const brandSub = `${settings?.contactCity || "Mataram"} - ${settings?.contactProvince || "NTB"}`;
-  const brandAbout = settings?.footerText || "Sistem sewa lapangan futsal terintegrasi secara real-time. Lapangan standard internasional dengan lantai Vinyl premium, interlock kokoh, dan rumput sintetis higienis.";
-  const brandCopyright = settings?.footerCopyright || `&copy; ${new Date().getFullYear()} ${brandTitle}. All Rights Reserved.`;
+  const brandTitle = settings?.brandName || settings?.siteName || 'UTM Sport Center';
+  const brandAddress =
+    settings?.address ||
+    'Jl. Pemuda No. 12, Dasan Agung Baru, Kec. Selaparang, Kota Mataram, NTB 83125';
+  const brandPhone = settings?.whatsappContact || '081339638842';
+  const brandEmail = settings?.emailContact || 'info@utmsportcenter.com';
+  const brandAbout =
+    settings?.footerText ||
+    'Arena futsal modern di Mataram, NTB dengan lantai Vinyl premium, rumput sintetis terawat, dan sistem booking jadwal real-time.';
+  const year = new Date().getFullYear();
 
   return (
-    <footer className="bg-sport-dark text-gray-300 border-t border-gray-800 pt-16 pb-8 font-sans">
+    <footer className="bg-[#064E3B] text-white/85 pt-16 pb-8 font-sans">
       <div className="responsive-container grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-10">
-        {/* About Info */}
+        {/* Brand */}
         <div className="flex flex-col gap-4">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2.5">
             {settings?.logoUrl ? (
-              <img src={settings.logoUrl} alt="Logo" className="w-10 h-10 object-contain" referrerPolicy="no-referrer" />
+              <img
+                src={settings.logoUrl}
+                alt={brandTitle}
+                referrerPolicy="no-referrer"
+                className="w-9 h-9 object-contain rounded-lg bg-white/10 p-1"
+              />
             ) : (
-              <span className="text-3xl">🏆</span>
+              <span className="w-9 h-9 rounded-lg bg-white/10 flex items-center justify-center shrink-0">
+                <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" aria-hidden="true">
+                  <rect x="2.5" y="4.5" width="19" height="15" rx="2.5" stroke="#A3E635" strokeWidth="1.8" />
+                  <line x1="12" y1="4.5" x2="12" y2="19.5" stroke="#A3E635" strokeWidth="1.5" />
+                  <circle cx="12" cy="12" r="2.75" stroke="#FFFFFF" strokeWidth="1.6" />
+                </svg>
+              </span>
             )}
-            <div>
-              <h2 className="text-xl font-bold text-white tracking-tight">{brandTitle}</h2>
-              <p className="text-[10px] text-gray-400 font-mono tracking-wider uppercase">{brandSub}</p>
-            </div>
+            <h2 className="text-lg font-bold text-white tracking-tight">{brandTitle}</h2>
           </div>
-          <p className="text-sm text-gray-400 leading-relaxed mt-2">
-            {brandAbout}
-          </p>
-          <div className="flex items-center gap-3 mt-4">
+          <p className="text-sm text-white/75 leading-relaxed">{brandAbout}</p>
+          <div className="flex items-center gap-2.5 mt-1">
             {settings?.instagramContact && (
-              <a 
-                href={`https://instagram.com/${settings.instagramContact.replace('@', '')}`} 
-                target="_blank" 
-                referrerPolicy="no-referrer" 
-                className="p-2 bg-gray-800 hover:bg-gradient-to-tr hover:from-purple-600 hover:to-pink-500 hover:text-white rounded-full transition-all duration-300"
-                title="Instagram"
+              <a
+                href={`https://instagram.com/${settings.instagramContact.replace('@', '')}`}
+                target="_blank"
+                rel="noreferrer"
+                referrerPolicy="no-referrer"
+                aria-label="Instagram"
+                className="w-9 h-9 rounded-full bg-white/10 hover:bg-[#A3E635] hover:text-[#064E3B] flex items-center justify-center transition-colors duration-200"
               >
-                <Instagram className="w-5 h-5" />
+                <Instagram className="w-4 h-4" />
               </a>
             )}
             {settings?.facebookContact && (
-              <a 
-                href={settings.facebookContact.startsWith('http') ? settings.facebookContact : `https://facebook.com/${settings.facebookContact}`} 
-                target="_blank" 
-                referrerPolicy="no-referrer" 
-                className="p-2 bg-gray-800 hover:bg-blue-600 hover:text-white rounded-full transition-all duration-300"
-                title="Facebook"
+              <a
+                href={
+                  settings.facebookContact.startsWith('http')
+                    ? settings.facebookContact
+                    : `https://facebook.com/${settings.facebookContact}`
+                }
+                target="_blank"
+                rel="noreferrer"
+                referrerPolicy="no-referrer"
+                aria-label="Facebook"
+                className="w-9 h-9 rounded-full bg-white/10 hover:bg-[#A3E635] hover:text-[#064E3B] flex items-center justify-center transition-colors duration-200"
               >
-                <Facebook className="w-5 h-5" />
+                <Facebook className="w-4 h-4" />
               </a>
             )}
             {settings?.youtubeContact && (
-              <a 
-                href={settings.youtubeContact.startsWith('http') ? settings.youtubeContact : `https://youtube.com/${settings.youtubeContact}`} 
-                target="_blank" 
-                referrerPolicy="no-referrer" 
-                className="p-2 bg-gray-800 hover:bg-red-600 hover:text-white rounded-full transition-all duration-300"
-                title="YouTube"
+              <a
+                href={
+                  settings.youtubeContact.startsWith('http')
+                    ? settings.youtubeContact
+                    : `https://youtube.com/${settings.youtubeContact}`
+                }
+                target="_blank"
+                rel="noreferrer"
+                referrerPolicy="no-referrer"
+                aria-label="YouTube"
+                className="w-9 h-9 rounded-full bg-white/10 hover:bg-[#A3E635] hover:text-[#064E3B] flex items-center justify-center transition-colors duration-200"
               >
-                <Youtube className="w-5 h-5" />
+                <Youtube className="w-4 h-4" />
               </a>
             )}
           </div>
         </div>
 
-        {/* Quick Links */}
+        {/* Navigasi */}
         <div className="flex flex-col gap-4">
-          <h3 className="text-lg font-bold text-white relative pb-2 after:content-[''] after:absolute after:bottom-0 after:left-0 after:w-12 after:h-0.5 after:bg-sport-green">Sitemap</h3>
-          <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm mt-2">
-            <button onClick={() => handleLinkClick('home')} className="text-left hover:text-sport-green transition-colors cursor-pointer">Home</button>
-            <button onClick={() => handleLinkClick('lapangan')} className="text-left hover:text-sport-green transition-colors cursor-pointer">Lapangan</button>
-            <button onClick={() => handleLinkClick('jadwal')} className="text-left hover:text-sport-green transition-colors cursor-pointer">Jadwal</button>
-            <button onClick={() => handleLinkClick('membership')} className="text-left hover:text-sport-green transition-colors cursor-pointer">Membership</button>
-            <button onClick={() => handleLinkClick('promo')} className="text-left hover:text-sport-green transition-colors cursor-pointer">Promo</button>
-            <button onClick={() => handleLinkClick('turnamen')} className="text-left hover:text-sport-green transition-colors cursor-pointer">Turnamen</button>
-            <button onClick={() => handleLinkClick('galeri')} className="text-left hover:text-sport-green transition-colors cursor-pointer">Galeri</button>
-            <button onClick={() => handleLinkClick('artikel')} className="text-left hover:text-sport-green transition-colors cursor-pointer">Artikel</button>
-            <button onClick={() => handleLinkClick('faq')} className="text-left hover:text-sport-green transition-colors cursor-pointer">FAQ</button>
-            <button onClick={() => handleLinkClick('kontak')} className="text-left hover:text-sport-green transition-colors cursor-pointer">Kontak Kami</button>
-          </div>
+          <h3 className="text-sm font-semibold text-white tracking-wide">
+            Navigasi
+            <span className="block w-8 h-0.5 bg-[#A3E635] rounded-full mt-2" />
+          </h3>
+          <ul className="grid grid-cols-2 gap-x-4 gap-y-2.5 text-sm text-white/80">
+            {[
+              { label: 'Home', view: 'home' },
+              { label: 'Lapangan', view: 'lapangan' },
+              { label: 'Jadwal', view: 'jadwal' },
+              { label: 'Tentang Kami', view: 'tentang-kami' },
+              { label: 'Turnamen', view: 'turnamen' },
+              { label: 'Galeri', view: 'galeri' },
+              { label: 'FAQ', view: 'faq' },
+              { label: 'Kontak', view: 'kontak' }
+            ].map((link) => (
+              <li key={link.view}>
+                <button
+                  type="button"
+                  onClick={() => onNavigate(link.view)}
+                  className="hover:text-[#A3E635] transition-colors cursor-pointer text-left"
+                >
+                  {link.label}
+                </button>
+              </li>
+            ))}
+          </ul>
         </div>
 
-        {/* Contact Info & Hours */}
-        <div className="flex flex-col gap-4 text-sm">
-          <h3 className="text-lg font-bold text-white relative pb-2 after:content-[''] after:absolute after:bottom-0 after:left-0 after:w-12 after:h-0.5 after:bg-sport-green">Hubungi Kami</h3>
-          <div className="flex flex-col gap-3.5 mt-2">
+        {/* Kontak & Lokasi */}
+        <div className="flex flex-col gap-4">
+          <h3 className="text-sm font-semibold text-white tracking-wide">
+            Kontak &amp; Lokasi
+            <span className="block w-8 h-0.5 bg-[#A3E635] rounded-full mt-2" />
+          </h3>
+          <div className="flex flex-col gap-3 text-sm text-white/80">
             <div className="flex gap-2.5 items-start">
-              <MapPin className="w-5 h-5 text-sport-green shrink-0 mt-0.5" />
-              <span className="text-xs leading-relaxed text-gray-400">{settings?.address || "Jl. Pemuda No. 45, Kota Mataram"}</span>
+              <MapPin className="w-4 h-4 text-[#A3E635] shrink-0 mt-1" />
+              <span className="leading-relaxed text-xs sm:text-sm">{brandAddress}</span>
             </div>
             <div className="flex gap-2.5 items-center">
-              <Phone className="w-5 h-5 text-sport-green shrink-0" />
-              <span className="text-xs font-mono">{settings?.whatsappContact || "08123456789"}</span>
+              <Phone className="w-4 h-4 text-[#A3E635] shrink-0" />
+              <span className="font-mono text-xs sm:text-sm tabular-nums">{brandPhone}</span>
             </div>
             <div className="flex gap-2.5 items-center">
-              <Mail className="w-5 h-5 text-sport-green shrink-0" />
-              <span className="text-xs truncate">{settings?.emailContact || "info@utmsportcenter.com"}</span>
+              <Mail className="w-4 h-4 text-[#A3E635] shrink-0" />
+              <span className="text-xs sm:text-sm break-all">{brandEmail}</span>
             </div>
-          </div>
-          <div className="mt-2 p-3 bg-gray-900/60 rounded-lg border border-gray-800/80">
-            <p className="text-xs font-bold text-white">Jam Operasional:</p>
-            <p className="text-[11px] text-gray-400 mt-1">Senin - Minggu: 07:00 - 23:00 WITA</p>
+            <div className="flex gap-2.5 items-center">
+              <Clock className="w-4 h-4 text-[#A3E635] shrink-0" />
+              <span className="text-xs sm:text-sm">Senin – Minggu, 07:00 – 23:00 WITA</span>
+            </div>
           </div>
         </div>
 
-        {/* Google Maps Embed & Newsletter */}
+        {/* Info Promo */}
         <div className="flex flex-col gap-4">
-          <h3 className="text-lg font-bold text-white relative pb-2 after:content-[''] after:absolute after:bottom-0 after:left-0 after:w-12 after:h-0.5 after:bg-sport-green">Lokasi Kami</h3>
-          <div className="w-full h-32 rounded-lg overflow-hidden border border-gray-800 shadow-md">
-           <iframe
-    title="Lokasi Kota Mataram"
-    src={settings.locationMapsUrl}
-    width="100%"
-    height="100%"
-    style={{ border: 0 }}
-    loading="lazy"
-    allowFullScreen
-            ></iframe>
-          </div>
-          {/* Newsletter Form */}
-          <form onSubmit={handleSubscribe} className="mt-2 flex flex-col gap-1.5">
-            <label className="text-xs text-gray-400 font-medium">Berlangganan Newsletter:</label>
-            <div className="flex rounded-lg overflow-hidden border border-gray-700 bg-gray-900 focus-within:border-sport-green transition-colors">
-              <input 
-                type="email" 
+          <h3 className="text-sm font-semibold text-white tracking-wide">
+            Info &amp; Promo
+            <span className="block w-8 h-0.5 bg-[#A3E635] rounded-full mt-2" />
+          </h3>
+          <p className="text-xs sm:text-sm text-white/75 leading-relaxed">
+            Dapatkan kabar promo sewa lapangan, jadwal turnamen, dan event komunitas terbaru di Mataram.
+          </p>
+          <form onSubmit={handleSubscribe} className="flex flex-col gap-2">
+            <div className="flex rounded-full overflow-hidden border border-white/20 bg-white/10 focus-within:border-[#A3E635] transition-colors">
+              <input
+                type="email"
                 required
-                placeholder="Email Anda"
+                placeholder="Alamat email Anda"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                className="px-3 py-1.5 w-full text-xs text-white bg-transparent focus:outline-none"
+                className="px-4 py-2.5 w-full text-xs sm:text-sm text-white placeholder-white/55 bg-transparent focus:outline-none"
               />
-              <button 
-                type="submit" 
-                className="px-3 bg-sport-green text-sport-dark hover:bg-sport-green-bright hover:scale-105 transition-all cursor-pointer flex items-center justify-center"
+              <button
+                type="submit"
+                aria-label="Kirim email langganan"
+                className="px-4 bg-[#A3E635] text-[#064E3B] hover:bg-[#BEF264] transition-colors cursor-pointer flex items-center justify-center shrink-0"
               >
-                <Send className="w-3.5 h-3.5" />
+                <Send className="w-4 h-4" />
               </button>
             </div>
-            {subscribed && <span className="text-[10px] text-sport-green font-semibold">Sukses berlangganan! Terima kasih.</span>}
+            {subscribed && (
+              <span className="text-xs text-[#A3E635] font-medium">
+                Terima kasih, email Anda sudah terdaftar.
+              </span>
+            )}
           </form>
         </div>
       </div>
 
-      <div className="border-t border-gray-800/60 mt-12 pt-6 pb-2 text-center text-xs text-gray-500 font-mono">
-        <p dangerouslySetInnerHTML={{ __html: brandCopyright }}></p>
-        <p className="mt-1 text-[10px] text-gray-600">Created by Senior Web Developer &amp; UI Architect</p>
+      <div className="responsive-container border-t border-white/15 mt-12 pt-6 text-center text-xs text-white/65">
+        <p>© {year} {brandTitle} · Mataram, Nusa Tenggara Barat. Hak cipta dilindungi.</p>
       </div>
     </footer>
   );

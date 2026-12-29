@@ -58,6 +58,8 @@ export interface UserProfile {
   referralCode: string;
   referredBy?: string;
   membership: MembershipType;
+  membershipStatus?: 'aktif' | 'kedaluwarsa' | 'nonaktif';
+  membershipActivatedAt?: string;
   membershipExpiresAt?: string;
   createdAt: string;
 }
@@ -106,6 +108,16 @@ export interface Booking {
   createdAt: string;
   details: BookingDetail[];
   promoCode?: string;
+  membershipDiscountAmount?: number;
+  voucherDiscountAmount?: number;
+  voucherCodeUsed?: string;
+  customerVoucherId?: string;
+  pointsAwarded?: number;
+  pointsAwardedAt?: string;
+  membershipBonusAwardedAt?: string;
+  pointsRefunded?: number;
+  cancelledAt?: string;
+  cancelReason?: string;
   qrCodeUrl?: string;
   paymentProofUrl?: string;
 }
@@ -124,8 +136,61 @@ export interface Voucher {
   discountType: 'percent' | 'flat';
   value: number;
   minPurchase: number;
+  maxDiscount?: number;
+  quota?: number;
+  usedCount?: number;
+  pointsRequired?: number;
+  expiresAt?: string;
+  isRedeemable?: boolean;
   description: string;
   status: 'aktif' | 'expired';
+}
+
+export interface CustomerVoucher {
+  id: string;
+  userId: string;
+  voucherId: string;
+  code: string;
+  discountType: 'percent' | 'flat';
+  value: number;
+  minPurchase: number;
+  maxDiscount?: number;
+  pointsSpent: number;
+  status: 'aktif' | 'digunakan' | 'kedaluwarsa';
+  description: string;
+  redeemedAt: string;
+  expiresAt: string;
+  usedAt?: string;
+  bookingId?: string;
+}
+
+export interface PointTransaction {
+  id: string;
+  userId: string;
+  type: 'earned' | 'redeemed' | 'bonus' | 'refund' | 'adjustment';
+  points: number; // positive for add, negative for deduct
+  balanceAfter: number;
+  description: string;
+  bookingId?: string;
+  voucherId?: string;
+  createdAt: string;
+}
+
+export interface RewardSettings {
+  rupiahPerPoint: number; // e.g., 1000 => Rp 1.000 = 1 base point
+  registerBonusPoints: number;
+  referralBonusPoints: number;
+  referrerBonusPoints: number;
+  bronzeBonusPoints: number;
+  silverBonusPoints: number;
+  goldBonusPoints: number;
+  bronzeMultiplier: number;
+  silverMultiplier: number;
+  goldMultiplier: number;
+  minRedeemPoints: number;
+  defaultVoucherExpiryDays: number;
+  cancelRefundPercent: number; // e.g., 80 => 80% converted to points on cancel
+  regularPriorityDays: number; // e.g., 2 => H-2
 }
 
 export interface Promo {
@@ -352,7 +417,7 @@ export interface Payment {
   transferTime: string;
   paymentProofUrl: string;
   notes?: string;
-  status: 'sedang_diverifikasi' | 'pembayaran_diterima' | 'pembayaran_ditolak';
+  status: 'sedang_diverifikasi' | 'pembayaran_diterima' | 'pembayaran_ditolak' | 'berhasil' | 'gagal';
   rejectionReason?: string;
   createdAt: string;
 }
@@ -371,5 +436,7 @@ export interface PaymentLog {
   bookingId: string;
   action: string;
   details: string;
+  message?: string;
+  operatorName?: string;
   createdAt: string;
 }

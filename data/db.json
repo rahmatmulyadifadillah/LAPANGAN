@@ -3019,6 +3019,51 @@
       "minPurchase": 80000,
       "description": "Diskon eksklusif 15% khusus Member Gold.",
       "status": "aktif"
+    },
+    {
+      "id": "v-redeem-10k",
+      "code": "POIN10K",
+      "discountType": "flat",
+      "value": 10000,
+      "minPurchase": 50000,
+      "maxDiscount": 10000,
+      "quota": 100,
+      "usedCount": 0,
+      "pointsRequired": 100,
+      "isRedeemable": true,
+      "expiresAt": "2028-12-31T23:59:59.000Z",
+      "description": "Tukar 100 poin menjadi voucher potongan Rp 10.000 (min. transaksi Rp 50.000).",
+      "status": "aktif"
+    },
+    {
+      "id": "v-redeem-25k",
+      "code": "POIN25K",
+      "discountType": "flat",
+      "value": 25000,
+      "minPurchase": 100000,
+      "maxDiscount": 25000,
+      "quota": 100,
+      "usedCount": 0,
+      "pointsRequired": 200,
+      "isRedeemable": true,
+      "expiresAt": "2028-12-31T23:59:59.000Z",
+      "description": "Tukar 200 poin menjadi voucher potongan Rp 25.000 (min. transaksi Rp 100.000).",
+      "status": "aktif"
+    },
+    {
+      "id": "v-redeem-50k",
+      "code": "POIN50K",
+      "discountType": "flat",
+      "value": 50000,
+      "minPurchase": 150000,
+      "maxDiscount": 50000,
+      "quota": 50,
+      "usedCount": 0,
+      "pointsRequired": 500,
+      "isRedeemable": true,
+      "expiresAt": "2028-12-31T23:59:59.000Z",
+      "description": "Tukar 500 poin menjadi voucher potongan Rp 50.000 (min. transaksi Rp 150.000).",
+      "status": "aktif"
     }
   ],
   "promos": [
@@ -3929,6 +3974,14 @@
       "action": "UPDATE_PROFILE",
       "details": "Mengupdate profil user",
       "createdAt": "2026-07-14T18:07:03.963Z"
+    },
+    {
+      "id": "log-1798555314767",
+      "userId": "user-admin",
+      "userEmail": "admin@utmsport.com",
+      "action": "LOGIN",
+      "details": "Melakukan login berhasil",
+      "createdAt": "2026-12-29T14:41:54.767Z"
     }
   ],
   "settings": {
@@ -4117,5 +4170,24 @@
         "VIP Lounge Gratis"
       ]
     }
-  ]
+  ],
+  "pointTransactions": [],
+  "customerVouchers": [],
+  "passwordResets": [],
+  "rewardSettings": {
+    "rupiahPerPoint": 1000,
+    "registerBonusPoints": 10,
+    "referralBonusPoints": 10,
+    "referrerBonusPoints": 15,
+    "bronzeBonusPoints": 50,
+    "silverBonusPoints": 100,
+    "goldBonusPoints": 200,
+    "bronzeMultiplier": 1,
+    "silverMultiplier": 1.5,
+    "goldMultiplier": 2,
+    "minRedeemPoints": 100,
+    "defaultVoucherExpiryDays": 30,
+    "cancelRefundPercent": 80,
+    "regularPriorityDays": 2
+  }
 }

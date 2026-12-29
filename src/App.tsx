@@ -42,6 +42,8 @@ export default function App() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [courts, setCourts] = useState<Court[]>([]);
   const [selectedCourt, setSelectedCourt] = useState<Court | null>(null);
+  const [initialBookingDate, setInitialBookingDate] = useState<string | null>(null);
+  const [initialBookingSlot, setInitialBookingSlot] = useState<string | null>(null);
   const [paymentBookingId, setPaymentBookingId] = useState<string | null>(null);
   
   // Custom states matching Home requirements
@@ -54,30 +56,16 @@ export default function App() {
   const [facilities, setFacilities] = useState<Facility[]>([]);
   const [testimonials, setTestimonials] = useState<Testimonial[]>([]);
   
-  // Dark mode tracking
-  const [darkMode, setDarkMode] = useState<boolean>(() => {
-    const saved = localStorage.getItem('utm_dark_mode');
-    if (saved !== null) {
-      return saved === 'true';
-    }
-    return window.matchMedia('(prefers-color-scheme: dark)').matches;
-  });
-
   // Sync session & scroll on mount
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [view]);
 
-  // Sync dark mode HTML classes
+  // Ensure no leftover dark mode class or preference remains
   useEffect(() => {
-    if (darkMode) {
-      document.documentElement.classList.add('dark');
-      localStorage.setItem('utm_dark_mode', 'true');
-    } else {
-      document.documentElement.classList.remove('dark');
-      localStorage.setItem('utm_dark_mode', 'false');
-    }
-  }, [darkMode]);
+    document.documentElement.classList.remove('dark');
+    localStorage.removeItem('utm_dark_mode');
+  }, []);
 
   // Load initial content loaders
   useEffect(() => {
@@ -91,9 +79,8 @@ export default function App() {
       .then(setSettings)
       .catch(console.error);
 
-    // 3. User session (Synchronous retrieval)
-    const currentUser = API.getCurrentUser();
-    setUser(currentUser);
+    // 3. User session (in-memory; starts signed out until authenticated)
+    setUser(API.getCurrentUser());
 
     // 4. Marketing Promos
     API.getPromos()
@@ -131,6 +118,20 @@ export default function App() {
       .catch(console.error);
   }, []);
 
+  // Automatically clear stale session and redirect protected views to login on 401
+  useEffect(() => {
+    API.onUnauthorized(() => {
+      setUser(null);
+      setView(prev => {
+        if (prev === 'dashboard-admin' || prev === 'dashboard-user' || prev === 'pembayaran') {
+          return 'login';
+        }
+        return prev;
+      });
+    });
+    return () => API.onUnauthorized(null);
+  }, []);
+
   const handleRefreshCMS = () => {
     API.getSettings().then(setSettings).catch(console.error);
     API.getPromos().then(setPromos).catch(console.error);
@@ -148,25 +149,28 @@ export default function App() {
       .catch(console.error);
   };
 
-  const handleBookingTrigger = (court: Court) => {
+  const handleBookingTrigger = (court: Court, date?: string, slot?: string) => {
     setSelectedCourt(court);
+    setInitialBookingDate(date || null);
+    setInitialBookingSlot(slot || null);
     setView('booking');
   };
 
   const handleLoginSuccess = (loggedInUser: UserProfile) => {
     API.setCurrentUser(loggedInUser);
     setUser(loggedInUser);
-    setView('home');
+    const isAdmin =
+      loggedInUser.role === 'admin' ||
+      loggedInUser.role === 'superadmin' ||
+      loggedInUser.role === 'operator' ||
+      loggedInUser.role === 'kasir';
+    setView(isAdmin ? 'dashboard-admin' : 'dashboard-user');
   };
 
   const handleLogout = () => {
-    API.setCurrentUser(null);
+    API.logout();
     setUser(null);
     setView('home');
-  };
-
-  const toggleDarkMode = () => {
-    setDarkMode(prev => !prev);
   };
 
   // Safe navigation intercept for specific unmapped states
@@ -178,12 +182,15 @@ export default function App() {
     }
 
     if (targetView === 'jadwal') {
-      setView('lapangan');
+      setView('home');
+      setTimeout(() => {
+        const el = document.getElementById('jadwal-section');
+        el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 120);
     } else if (targetView === 'membership') {
       if (user) {
         setView('dashboard-user');
       } else {
-        alert('Silakan masuk terlebih dahulu untuk melihat informasi program Membership.');
         setView('login');
       }
     } else if (targetView === 'promo') {
@@ -206,7 +213,7 @@ export default function App() {
   };
 
   return (
-    <div className="flex flex-col min-h-screen bg-gray-50 dark:bg-sport-dark text-gray-800 dark:text-gray-100 transition-colors duration-300 font-sans">
+    <div className="flex flex-col min-h-screen bg-[#F8FAFC] text-[#1E293B] font-sans">
       
       {/* Dynamic Navigation Header */}
       {view !== 'dashboard-admin' && (
@@ -215,8 +222,6 @@ export default function App() {
           onNavigate={handleNavigate} 
           user={user} 
           onLogout={handleLogout} 
-          darkMode={darkMode}
-          onToggleDarkMode={toggleDarkMode}
           settings={settings}
           menus={menus}
         />
@@ -227,7 +232,8 @@ export default function App() {
         {view === 'home' && (
           <Home 
             courts={courts} 
-            onNavigate={handleNavigate} 
+            onNavigate={handleNavigate}
+            onBookingTrigger={handleBookingTrigger}
             promos={promos}
             articles={articles}
             gallery={gallery}
@@ -251,7 +257,9 @@ export default function App() {
           <BookingPage 
             courts={courts} 
             user={user} 
-            selectedCourtFromParent={selectedCourt} 
+            selectedCourtFromParent={selectedCourt}
+            initialDate={initialBookingDate}
+            initialSlot={initialBookingSlot}
             onNavigate={handleNavigate} 
             onBookingSuccess={handleRefreshCourts} 
           />
@@ -275,14 +283,21 @@ export default function App() {
         )}
 
         {view === 'dashboard-admin' && (
-          <DashboardAdmin 
-            user={user} 
-            onNavigate={handleNavigate} 
-            courts={courts} 
-            onRefreshCourts={handleRefreshCourts} 
-            onRefreshCMS={handleRefreshCMS}
-            onUpdateUser={setUser}
-          />
+          user && user.role !== 'user' ? (
+            <DashboardAdmin 
+              user={user} 
+              onNavigate={handleNavigate} 
+              courts={courts} 
+              onRefreshCourts={handleRefreshCourts} 
+              onRefreshCMS={handleRefreshCMS}
+              onUpdateUser={setUser}
+            />
+          ) : (
+            <Login 
+              onLoginSuccess={handleLoginSuccess} 
+              onNavigate={handleNavigate} 
+            />
+          )
         )}
 
         {view === 'login' && (

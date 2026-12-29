@@ -28,6 +28,11 @@ export default function Register({ onRegisterSuccess, onNavigate }: RegisterProp
     e.preventDefault();
     setErrorMsg('');
 
+    if (password.length < 6) {
+      setErrorMsg('Password minimal 6 karakter.');
+      return;
+    }
+
     if (password !== confirmPassword) {
       setErrorMsg('Password dan konfirmasi password tidak cocok.');
       return;
@@ -36,13 +41,8 @@ export default function Register({ onRegisterSuccess, onNavigate }: RegisterProp
     setIsSubmitting(true);
 
     try {
-      const registeredUser = await API.register(email, name, phone, password);
+      const registeredUser = await API.register(email, name, phone, password, refCode.trim() || undefined);
       onRegisterSuccess(registeredUser);
-      alert(refCode.trim() 
-        ? 'Registrasi berhasil! Anda mendapatkan bonus +10 Point karena menggunakan kode referral.' 
-        : 'Registrasi berhasil! Selamat datang di UTM Sport Center.'
-      );
-      onNavigate('dashboard-user');
     } catch (err: any) {
       setErrorMsg(err.message || 'Registrasi gagal. Email mungkin sudah terdaftar.');
     } finally {
@@ -51,14 +51,14 @@ export default function Register({ onRegisterSuccess, onNavigate }: RegisterProp
   };
 
   return (
-    <div className="font-sans py-16 bg-gray-50 dark:bg-sport-dark text-gray-800 dark:text-gray-100 min-h-screen flex items-center justify-center transition-colors duration-300">
+    <div className="font-sans py-16 bg-[#F8FAFC] text-[#1E293B] min-h-screen flex items-center justify-center">
       <div className="w-full max-w-lg p-4">
         
         {/* Card */}
-        <div className="bg-white dark:bg-sport-slate rounded-3xl border border-gray-100 dark:border-gray-800 shadow-xl p-6 sm:p-8 flex flex-col gap-6 relative overflow-hidden">
+        <div className="bg-white rounded-[16px] border border-[#E2E8F0] shadow-lg p-6 sm:p-8 flex flex-col gap-6 relative overflow-hidden">
           
           {/* Accent decoration */}
-          <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-sport-navy to-sport-green"></div>
+          <div className="absolute top-0 left-0 right-0 h-1 bg-sport-navy"></div>
 
           {/* Title */}
           <div className="text-center">
@@ -172,7 +172,7 @@ export default function Register({ onRegisterSuccess, onNavigate }: RegisterProp
             <button
               type="submit"
               disabled={isSubmitting}
-              className="w-full py-3 bg-sport-green hover:bg-sport-green-bright text-sport-dark font-extrabold text-xs sm:text-sm rounded-xl shadow-lg transition-all cursor-pointer flex items-center justify-center gap-1 mt-2.5 hover:scale-[1.02] active:scale-95 disabled:opacity-40"
+              className="w-full py-3 bg-[#A3E635] hover:bg-[#BEF264] text-[#064E3B] font-bold text-xs sm:text-sm rounded-full shadow-md transition-all cursor-pointer flex items-center justify-center gap-1 mt-2.5 disabled:opacity-40"
             >
               {isSubmitting ? 'Mendaftar...' : 'Daftar Sekarang'} <ArrowRight className="w-4 h-4" />
             </button>

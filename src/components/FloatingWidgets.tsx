@@ -17,37 +17,39 @@ export default function FloatingWidgets({ user, settings }: FloatingWidgetsProps
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputMessage, setInputMessage] = useState('');
-  const [isTyping, setIsTyping] = useState(false);
+  const [chatError, setChatError] = useState('');
+  const [sending, setSending] = useState(false);
   const chatEndRef = useRef<HTMLDivElement>(null);
 
-  // Sync / fetch chats
+  // Real DB-persisted chat sync with 3s polling
   useEffect(() => {
-    if (isChatOpen) {
+    if (!isChatOpen || !user) return;
+    let active = true;
+
+    const loadChats = () => {
       API.getChats()
         .then(chats => {
-          // If no chats exist for this session, add a welcome message from the system
-          const filtered = chats.filter(
-            c => (c.senderId === user?.id && c.receiverId === 'admin') ||
-                 (c.senderId === 'admin' && c.receiverId === user?.id)
-          );
-
-          if (filtered.length === 0) {
-            const welcome: ChatMessage = {
-              id: 'welcome-chat',
-              senderId: 'admin',
-              senderName: 'UTM Sport Assistant',
-              receiverId: user?.id || 'guest',
-              message: `Selamat datang ${user ? user.name : 'Sahabat Olahraga'}! Ada kendala apa yang sedang Anda hadapi atau bisa kami bantu hari ini? 😊`,
-              createdAt: new Date().toISOString(),
-              isRead: true
-            };
-            setMessages([welcome]);
-          } else {
-            setMessages(filtered);
-          }
+          if (!active) return;
+          const filtered = chats
+            .filter(
+              c =>
+                (c.senderId === user.id && c.receiverId === 'admin') ||
+                (c.senderId === 'admin' && c.receiverId === user.id)
+            )
+            .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+          setMessages(filtered);
         })
-        .catch(console.error);
-    }
+        .catch(() => {
+          if (!active) return;
+        });
+    };
+
+    loadChats();
+    const timer = window.setInterval(loadChats, 3000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
   }, [isChatOpen, user]);
 
   useEffect(() => {
@@ -56,65 +58,28 @@ export default function FloatingWidgets({ user, settings }: FloatingWidgetsProps
 
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inputMessage.trim()) return;
-
-    const senderId = user ? user.id : 'guest';
-    const senderName = user ? user.name : 'Tamu Pengunjung';
-
-    const newMsg: ChatMessage = {
-      id: `chat-${Date.now()}`,
-      senderId,
-      senderName,
-      receiverId: 'admin',
-      message: inputMessage,
-      createdAt: new Date().toISOString(),
-      isRead: false
-    };
-
-    setMessages(prev => [...prev, newMsg]);
+    if (!user || !inputMessage.trim() || sending) return;
+    setChatError('');
+    setSending(true);
+    const text = inputMessage.trim();
     setInputMessage('');
 
     try {
-      // Save msg in backend
-      await API.sendChatMessage(newMsg);
-
-      // Trigger automatic operator response
-      setIsTyping(true);
-      setTimeout(async () => {
-        let replyText = 'Terima kasih atas pertanyaannya. Admin kami akan segera menghubungi Anda kembali melalui WhatsApp atau Email.';
-        
-        const q = inputMessage.toLowerCase();
-        if (q.includes('harga') || q.includes('biaya') || q.includes('sewa')) {
-          replyText = 'Sewa lapangan di UTM Sport Center mulai dari Rp 120.000 hingga Rp 150.000 (Futsal Vinyl) per jam. Anda dapat melihat detail harga lengkap di menu "Lapangan".';
-        } else if (q.includes('batal') || q.includes('refund') || q.includes('cancel')) {
-          replyText = 'Batal booking diperbolehkan maksimal 24 jam sebelum bermain. Dana akan dikembalikan 80% dalam bentuk Point Reward di akun Anda.';
-        } else if (q.includes('member') || q.includes('membership')) {
-          replyText = 'Kami memiliki program membership Bronze, Silver, dan Gold dengan keuntungan diskon booking otomatis hingga 15% setiap main serta poin reward berlipat ganda!';
-        } else if (q.includes('lokasi') || q.includes('alamat') || q.includes('mataram')) {
-          replyText = `UTM Sport Center berlokasi di Kota Mataram, Nusa Tenggara Barat. Detail alamat: ${settings.address}. Lokasi peta interaktif dapat dilihat di bagian kaki (footer) website kami.`;
-        } else if (q.includes('promo') || q.includes('diskon')) {
-          replyText = 'Promo aktif hari ini adalah Flash Sale Selasa Hebat (Diskon 20% jam 08:00 - 14:00 WITA) dan voucher UTM10 (potongan 10%). Masukkan kode voucher saat memesan!';
-        } else if (q.includes('turnamen') || q.includes('event')) {
-          replyText = 'Saat ini kami sedang membuka pendaftaran untuk "UTM Futsal Cup Mataram 2026" dengan total hadiah Rp 15.000.000! Daftar sekarang di menu Turnamen.';
-        }
-
-        const replyMsg: ChatMessage = {
-          id: `chat-reply-${Date.now()}`,
-          senderId: 'admin',
-          senderName: 'UTM Sport Assistant',
-          receiverId: senderId,
-          message: replyText,
-          createdAt: new Date().toISOString(),
-          isRead: true
-        };
-
-        setMessages(prev => [...prev, replyMsg]);
-        await API.sendChatMessage(replyMsg);
-        setIsTyping(false);
-      }, 1500);
-
-    } catch (err) {
-      console.error('Failed to process message', err);
+      const saved = await API.sendChatMessage({
+        id: `chat-${Date.now()}`,
+        senderId: user.id,
+        senderName: user.name,
+        receiverId: 'admin',
+        message: text,
+        createdAt: new Date().toISOString(),
+        isRead: false
+      });
+      setMessages(prev => [...prev, saved]);
+    } catch (err: any) {
+      setInputMessage(text);
+      setChatError(err.message || 'Gagal mengirim pesan.');
+    } finally {
+      setSending(false);
     }
   };
 
@@ -151,53 +116,65 @@ export default function FloatingWidgets({ user, settings }: FloatingWidgetsProps
 
           {/* Chat Messages */}
           <div className="flex-1 p-4 overflow-y-auto space-y-3 bg-gray-50 dark:bg-sport-dark/60">
-            {messages.map((msg) => (
-              <div 
-                key={msg.id} 
-                className={`flex flex-col ${msg.senderId === (user?.id || 'guest') ? 'items-end' : 'items-start'}`}
-              >
-                <span className="text-[10px] text-gray-400 dark:text-gray-500 mb-0.5 font-medium px-1">
-                  {msg.senderName}
-                </span>
+            {!user ? (
+              <div className="h-full flex flex-col items-center justify-center text-center p-4 gap-2">
+                <MessageSquare className="w-8 h-8 text-gray-300" />
+                <p className="text-xs font-bold text-gray-700">Masuk untuk Chat dengan Admin</p>
+                <p className="text-[11px] text-gray-500">
+                  Seluruh percakapan tersimpan permanen di akun Anda agar Admin dapat membalas langsung.
+                </p>
+              </div>
+            ) : messages.length === 0 ? (
+              <div className="h-full flex flex-col items-center justify-center text-center p-4 gap-2">
+                <p className="text-xs text-gray-500">Belum ada pesan. Kirim pesan pertama Anda ke Admin UTM Sport Center!</p>
+              </div>
+            ) : (
+              messages.map((msg) => (
                 <div 
-                  className={`max-w-[85%] px-3 py-2 rounded-2xl text-xs leading-relaxed ${
-                    msg.senderId === (user?.id || 'guest')
-                      ? 'bg-sport-navy text-white rounded-tr-none shadow-sm'
-                      : 'bg-white dark:bg-sport-slate text-gray-800 dark:text-gray-200 rounded-tl-none border border-gray-100 dark:border-gray-800 shadow-sm'
-                  }`}
+                  key={msg.id} 
+                  className={`flex flex-col ${msg.senderId === user.id ? 'items-end' : 'items-start'}`}
                 >
-                  {msg.message}
+                  <span className="text-[10px] text-gray-400 dark:text-gray-500 mb-0.5 font-medium px-1">
+                    {msg.senderName}
+                  </span>
+                  <div 
+                    className={`max-w-[85%] px-3 py-2 rounded-2xl text-xs leading-relaxed ${
+                      msg.senderId === user.id
+                        ? 'bg-sport-navy text-white rounded-tr-none shadow-sm'
+                        : 'bg-white dark:bg-sport-slate text-gray-800 dark:text-gray-200 rounded-tl-none border border-gray-100 dark:border-gray-800 shadow-sm'
+                    }`}
+                  >
+                    {msg.message}
+                  </div>
+                  <span className="text-[9px] text-gray-400 dark:text-gray-500 mt-1 font-mono px-1">
+                    {new Date(msg.createdAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}
+                  </span>
                 </div>
-                <span className="text-[9px] text-gray-400 dark:text-gray-500 mt-1 font-mono px-1">
-                  {new Date(msg.createdAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}
-                </span>
-              </div>
-            ))}
-            {isTyping && (
-              <div className="flex flex-col items-start">
-                <span className="text-[10px] text-gray-400 dark:text-gray-500 mb-0.5 font-medium px-1">UTM Sport Assistant</span>
-                <div className="bg-white dark:bg-sport-slate px-3 py-2.5 rounded-2xl rounded-tl-none border border-gray-100 dark:border-gray-800 shadow-sm flex gap-1 items-center">
-                  <div className="w-1.5 h-1.5 bg-gray-400 dark:bg-gray-500 rounded-full animate-bounce"></div>
-                  <div className="w-1.5 h-1.5 bg-gray-400 dark:bg-gray-500 rounded-full animate-bounce delay-150"></div>
-                  <div className="w-1.5 h-1.5 bg-gray-400 dark:bg-gray-500 rounded-full animate-bounce delay-300"></div>
-                </div>
-              </div>
+              ))
             )}
             <div ref={chatEndRef} />
           </div>
+
+          {chatError && (
+            <div className="px-3 py-1.5 bg-red-50 text-red-600 text-[10px] font-semibold border-t border-red-100">
+              {chatError}
+            </div>
+          )}
 
           {/* Chat Footer Input */}
           <form onSubmit={handleSendMessage} className="p-3 bg-white dark:bg-sport-slate border-t border-gray-100 dark:border-gray-800 flex gap-2">
             <input 
               type="text" 
-              placeholder="Ketik pesan Anda..."
+              disabled={!user || sending}
+              placeholder={user ? 'Ketik pesan untuk Admin...' : 'Login terlebih dahulu...'}
               value={inputMessage}
               onChange={(e) => setInputMessage(e.target.value)}
-              className="flex-1 bg-gray-50 dark:bg-sport-dark border border-gray-200 dark:border-gray-700 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-sport-navy dark:focus:border-sport-green text-gray-800 dark:text-white"
+              className="flex-1 bg-gray-50 dark:bg-sport-dark border border-gray-200 dark:border-gray-700 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-sport-navy dark:focus:border-sport-green text-gray-800 dark:text-white disabled:opacity-50"
             />
             <button 
               type="submit"
-              className="p-2 bg-sport-navy dark:bg-sport-navy-light text-white rounded-xl hover:bg-sport-navy-light cursor-pointer shadow-md transition-all flex items-center justify-center"
+              disabled={!user || sending || !inputMessage.trim()}
+              className="p-2 bg-sport-navy dark:bg-sport-navy-light text-white rounded-xl hover:bg-sport-navy-light cursor-pointer shadow-md transition-all flex items-center justify-center disabled:opacity-40"
             >
               <Send className="w-4 h-4" />
             </button>

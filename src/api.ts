@@ -7,28 +7,79 @@ import {
   Court, ScheduleSlot, UserProfile, Booking, Voucher, Promo, 
   Review, GalleryItem, Article, FAQItem, Tournament, SportEvent, 
   Sponsor, ChatMessage, AppNotification, LogActivity, AppSettings, PaymentMethod,
-  Payment, BookingStatusHistory, PaymentLog, MenuItem, Facility, Testimonial, MembershipPackage
+  Payment, BookingStatusHistory, PaymentLog, MenuItem, Facility, Testimonial, MembershipPackage,
+  PointTransaction, CustomerVoucher, RewardSettings
 } from './types';
 
 const API_BASE = '/api';
 
+// In-memory session state (never persisted to localStorage/sessionStorage)
+let authToken: string | null = null;
+let currentUserMemory: UserProfile | null = null;
+let unauthorizedListener: ((message: string) => void) | null = null;
+
+export interface AuthStatus {
+  adminConfigured: boolean;
+  requiresAdminSetup: boolean;
+  envAdminOverride?: boolean;
+}
+
+export class ApiError extends Error {
+  status: number;
+  requiresAdminSetup?: boolean;
+  constructor(message: string, status: number, requiresAdminSetup?: boolean) {
+    super(message);
+    this.status = status;
+    this.requiresAdminSetup = requiresAdminSetup;
+  }
+}
+
+function isCredentialCheckEndpoint(url: string): boolean {
+  return (
+    url.includes('/auth/login') ||
+    url.includes('/auth/register') ||
+    url.includes('/auth/setup-admin') ||
+    url.includes('/auth/change-password') ||
+    url.includes('/auth/reset-password') ||
+    url.includes('/auth/forgot-password')
+  );
+}
+
 // Safe wrapper for fetch
 async function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((options?.headers as Record<string, string>) || {})
+  };
+  const usedToken = authToken;
+  if (usedToken) {
+    headers['Authorization'] = `Bearer ${usedToken}`;
+  }
   const res = await fetch(url, {
     ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(options?.headers || {})
-    }
+    headers
   });
   if (!res.ok) {
     const errorData = await res.json().catch(() => ({}));
-    throw new Error(errorData.error || `HTTP error! status: ${res.status}`);
+    const message = errorData.error || `HTTP error! status: ${res.status}`;
+    if (res.status === 401 && usedToken && authToken === usedToken && !isCredentialCheckEndpoint(url)) {
+      authToken = null;
+      currentUserMemory = null;
+      unauthorizedListener?.(message);
+    }
+    throw new ApiError(
+      message,
+      res.status,
+      Boolean(errorData.requiresAdminSetup)
+    );
   }
   return res.json() as Promise<T>;
 }
 
 export const API = {
+  onUnauthorized: (listener: ((message: string) => void) | null) => {
+    unauthorizedListener = listener;
+  },
   // --- SETTINGS ---
   getSettings: () => fetchJson<AppSettings>(`${API_BASE}/settings`),
   updateSettings: (settings: AppSettings) => fetchJson<AppSettings>(`${API_BASE}/settings`, {
@@ -64,16 +115,45 @@ export const API = {
     }),
 
   // --- AUTH / USERS ---
-  login: (email: string, password: string) => 
-    fetchJson<UserProfile>(`${API_BASE}/auth/login`, {
+  getAuthStatus: () => fetchJson<AuthStatus>(`${API_BASE}/auth/status`),
+  setupAdmin: async (password: string): Promise<UserProfile> => {
+    const res = await fetchJson<{ user: UserProfile; token: string }>(`${API_BASE}/auth/setup-admin`, {
+      method: 'POST',
+      body: JSON.stringify({ password })
+    });
+    authToken = res.token;
+    currentUserMemory = res.user;
+    return res.user;
+  },
+  getMe: () => fetchJson<UserProfile>(`${API_BASE}/auth/me`),
+  logout: async () => {
+    try {
+      await fetchJson<{ success: boolean }>(`${API_BASE}/auth/logout`, { method: 'POST' });
+    } catch {
+      // ignore logout network errors
+    } finally {
+      authToken = null;
+      currentUserMemory = null;
+    }
+  },
+  login: async (email: string, password: string): Promise<UserProfile> => {
+    const res = await fetchJson<{ user: UserProfile; token: string }>(`${API_BASE}/auth/login`, {
       method: 'POST',
       body: JSON.stringify({ email, password })
-    }),
-  register: (email: string, name: string, phone: string, password: string) =>
-    fetchJson<UserProfile>(`${API_BASE}/auth/register`, {
+    });
+    authToken = res.token;
+    currentUserMemory = res.user;
+    return res.user;
+  },
+  register: async (email: string, name: string, phone: string, password: string, referralCode?: string): Promise<UserProfile> => {
+    const res = await fetchJson<{ user: UserProfile; token: string }>(`${API_BASE}/auth/register`, {
       method: 'POST',
-      body: JSON.stringify({ email, name, phone, password })
-    }),
+      body: JSON.stringify({ email, name, phone, password, referralCode })
+    });
+    authToken = res.token;
+    currentUserMemory = res.user;
+    return res.user;
+  },
   getUsers: () => fetchJson<UserProfile[]>(`${API_BASE}/users`),
   updateUser: (user: UserProfile) => fetchJson<UserProfile>(`${API_BASE}/users/${user.id}`, {
     method: 'PUT',
@@ -83,11 +163,48 @@ export const API = {
     method: 'DELETE'
   }),
 
+  forgotPassword: (email: string) =>
+    fetchJson<{ success: boolean; smtpConfigured: boolean; message: string }>(`${API_BASE}/auth/forgot-password`, {
+      method: 'POST',
+      body: JSON.stringify({ email })
+    }),
+  resetPassword: (email: string, resetCode: string, newPassword: string) =>
+    fetchJson<{ success: boolean; message: string }>(`${API_BASE}/auth/reset-password`, {
+      method: 'POST',
+      body: JSON.stringify({ email, resetCode, newPassword })
+    }),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    fetchJson<{ success: boolean; message: string }>(`${API_BASE}/auth/change-password`, {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword })
+    }),
+  generateResetCode: (userId: string) =>
+    fetchJson<{ success: boolean; email: string; resetCode: string; expiresAt: string }>(`${API_BASE}/admin/users/${userId}/reset-code`, {
+      method: 'POST'
+    }),
+
+  // --- REWARD SETTINGS, POINTS & CUSTOMER VOUCHERS ---
+  getRewardSettings: () => fetchJson<RewardSettings>(`${API_BASE}/reward-settings`),
+  updateRewardSettings: (settings: Partial<RewardSettings>) =>
+    fetchJson<RewardSettings>(`${API_BASE}/reward-settings`, {
+      method: 'PUT',
+      body: JSON.stringify(settings)
+    }),
+  getPointHistory: (userId?: string) =>
+    fetchJson<PointTransaction[]>(`${API_BASE}/points/history${userId ? `?userId=${encodeURIComponent(userId)}` : ''}`),
+  getCustomerVouchers: (userId?: string) =>
+    fetchJson<CustomerVoucher[]>(`${API_BASE}/customer-vouchers${userId ? `?userId=${encodeURIComponent(userId)}` : ''}`),
+  redeemVoucher: (voucherId: string) =>
+    fetchJson<{ customerVoucher: CustomerVoucher; user: UserProfile }>(`${API_BASE}/vouchers/${voucherId}/redeem`, {
+      method: 'POST'
+    }),
+
   // --- VOUCHERS ---
-  verifyVoucher: (code: string) => fetchJson<Voucher>(`${API_BASE}/vouchers/verify`, {
-    method: 'POST',
-    body: JSON.stringify({ code })
-  }),
+  verifyVoucher: (code: string, amount?: number) =>
+    fetchJson<Voucher & { source?: 'global' | 'customer'; discountAmount?: number }>(`${API_BASE}/vouchers/verify`, {
+      method: 'POST',
+      body: JSON.stringify({ code, amount: amount ?? 0 })
+    }),
   getVouchers: () => fetchJson<Voucher[]>(`${API_BASE}/vouchers`),
   createVoucher: (voucher: Voucher) => fetchJson<Voucher>(`${API_BASE}/vouchers`, {
     method: 'POST',
@@ -110,6 +227,10 @@ export const API = {
   updateBooking: (booking: Booking) => fetchJson<Booking>(`${API_BASE}/bookings/${booking.id}`, {
     method: 'PUT',
     body: JSON.stringify(booking)
+  }),
+  cancelBooking: (id: string, reason?: string) => fetchJson<Booking>(`${API_BASE}/bookings/${id}/cancel`, {
+    method: 'POST',
+    body: JSON.stringify({ reason })
   }),
 
   // --- CONTENT ---
@@ -271,8 +392,28 @@ export const API = {
   // --- LOGS ---
   getLogs: () => fetchJson<LogActivity[]>(`${API_BASE}/logs`),
 
-  // --- DATABASE EXPORT URL ---
+  // --- DATABASE EXPORT ---
   getDatabaseBackupUrl: () => `${API_BASE}/database/backup`,
+  downloadDatabaseBackup: async () => {
+    const headers: Record<string, string> = {};
+    if (authToken) {
+      headers['Authorization'] = `Bearer ${authToken}`;
+    }
+    const res = await fetch(`${API_BASE}/database/backup`, { headers });
+    if (!res.ok) {
+      const errorData = await res.json().catch(() => ({}));
+      throw new Error(errorData.error || 'Gagal mengunduh backup database');
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'utm_sport_center.sql';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
 
   // --- FILE UPLOADS ---
   uploadImage: (fileName: string, base64Data: string) => fetchJson<{ url: string }>(`${API_BASE}/upload`, {
@@ -313,23 +454,12 @@ export const API = {
     method: 'DELETE'
   }),
 
-  // --- SESSION STORAGE CONVENIENCE ---
-  getCurrentUser: (): UserProfile | null => {
-    const raw = localStorage.getItem('utm_user_session');
-    if (raw) {
-      try {
-        return JSON.parse(raw);
-      } catch {
-        return null;
-      }
-    }
-    return null;
-  },
+  // --- IN-MEMORY SESSION CONVENIENCE ---
+  getCurrentUser: (): UserProfile | null => currentUserMemory,
   setCurrentUser: (user: UserProfile | null) => {
-    if (user) {
-      localStorage.setItem('utm_user_session', JSON.stringify(user));
-    } else {
-      localStorage.removeItem('utm_user_session');
+    currentUserMemory = user;
+    if (!user) {
+      authToken = null;
     }
   }
 };

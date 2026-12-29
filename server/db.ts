@@ -5,21 +5,28 @@
 
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { 
   Court, ScheduleSlot, UserProfile, Booking, BookingDetail, 
   Voucher, Promo, Review, GalleryItem, Article, FAQItem, 
   Tournament, SportEvent, Sponsor, ChatMessage, AppNotification, 
   LogActivity, AppSettings, PaymentMethod, Payment, BookingStatusHistory, PaymentLog,
-  Facility, Testimonial, MenuItem, MembershipPackage
+  Facility, Testimonial, MenuItem, MembershipPackage,
+  CustomerVoucher, PointTransaction, RewardSettings
 } from '../src/types';
 
 const DB_FILE_PATH = path.join(process.cwd(), 'data', 'db.json');
+
+// Server-side user record that keeps passwordHash private to the server
+export interface StoredUser extends UserProfile {
+  passwordHash?: string;
+}
 
 // Interface representing our full DB structure
 interface DBStructure {
   courts: Court[];
   schedules: ScheduleSlot[];
-  users: UserProfile[];
+  users: StoredUser[];
   bookings: Booking[];
   vouchers: Voucher[];
   promos: Promo[];
@@ -42,7 +49,85 @@ interface DBStructure {
   testimonials: Testimonial[];
   menus: MenuItem[];
   membershipPackages?: MembershipPackage[];
+  pointTransactions?: PointTransaction[];
+  customerVouchers?: CustomerVoucher[];
+  rewardSettings?: RewardSettings;
+  passwordResets?: Array<{
+    id: string;
+    userId: string;
+    email: string;
+    codeHash: string;
+    expiresAt: string;
+    used: boolean;
+    createdAt: string;
+    createdBy: string;
+  }>;
 }
+
+const DEFAULT_REWARD_SETTINGS: RewardSettings = {
+  rupiahPerPoint: 1000,
+  registerBonusPoints: 10,
+  referralBonusPoints: 10,
+  referrerBonusPoints: 15,
+  bronzeBonusPoints: 50,
+  silverBonusPoints: 100,
+  goldBonusPoints: 200,
+  bronzeMultiplier: 1.0,
+  silverMultiplier: 1.5,
+  goldMultiplier: 2.0,
+  minRedeemPoints: 100,
+  defaultVoucherExpiryDays: 30,
+  cancelRefundPercent: 80,
+  regularPriorityDays: 2
+};
+
+const DEFAULT_REDEEMABLE_VOUCHERS: Voucher[] = [
+  {
+    id: 'v-redeem-10k',
+    code: 'POIN10K',
+    discountType: 'flat',
+    value: 10000,
+    minPurchase: 50000,
+    maxDiscount: 10000,
+    quota: 100,
+    usedCount: 0,
+    pointsRequired: 100,
+    isRedeemable: true,
+    expiresAt: '2028-12-31T23:59:59.000Z',
+    description: 'Tukar 100 poin menjadi voucher potongan Rp 10.000 (min. transaksi Rp 50.000).',
+    status: 'aktif'
+  },
+  {
+    id: 'v-redeem-25k',
+    code: 'POIN25K',
+    discountType: 'flat',
+    value: 25000,
+    minPurchase: 100000,
+    maxDiscount: 25000,
+    quota: 100,
+    usedCount: 0,
+    pointsRequired: 200,
+    isRedeemable: true,
+    expiresAt: '2028-12-31T23:59:59.000Z',
+    description: 'Tukar 200 poin menjadi voucher potongan Rp 25.000 (min. transaksi Rp 100.000).',
+    status: 'aktif'
+  },
+  {
+    id: 'v-redeem-50k',
+    code: 'POIN50K',
+    discountType: 'flat',
+    value: 50000,
+    minPurchase: 150000,
+    maxDiscount: 50000,
+    quota: 50,
+    usedCount: 0,
+    pointsRequired: 500,
+    isRedeemable: true,
+    expiresAt: '2028-12-31T23:59:59.000Z',
+    description: 'Tukar 500 poin menjadi voucher potongan Rp 50.000 (min. transaksi Rp 150.000).',
+    status: 'aktif'
+  }
+];
 
 // Pre-seeded Default Data
 const DEFAULT_COURTS: Court[] = [
@@ -470,6 +555,35 @@ export class DB {
           this.data.membershipPackages = DEFAULT_MEMBERSHIP_PACKAGES;
           dirty = true;
         }
+        if (!this.data.pointTransactions) {
+          this.data.pointTransactions = [];
+          dirty = true;
+        }
+        if (!this.data.customerVouchers) {
+          this.data.customerVouchers = [];
+          dirty = true;
+        }
+        if (!this.data.passwordResets) {
+          this.data.passwordResets = [];
+          dirty = true;
+        }
+        if (!this.data.rewardSettings) {
+          this.data.rewardSettings = { ...DEFAULT_REWARD_SETTINGS };
+          dirty = true;
+        } else {
+          this.data.rewardSettings = { ...DEFAULT_REWARD_SETTINGS, ...this.data.rewardSettings };
+        }
+        if (!this.data.vouchers) {
+          this.data.vouchers = [...DEFAULT_VOUCHERS];
+          dirty = true;
+        }
+        DEFAULT_REDEEMABLE_VOUCHERS.forEach(preset => {
+          const exists = this.data.vouchers.some(v => v.id === preset.id || v.code.toUpperCase() === preset.code.toUpperCase());
+          if (!exists) {
+            this.data.vouchers.push({ ...preset });
+            dirty = true;
+          }
+        });
 
         if (dirty) {
           this.save();
@@ -506,8 +620,13 @@ export class DB {
       facilities: DEFAULT_FACILITIES,
       testimonials: DEFAULT_TESTIMONIALS,
       menus: DEFAULT_MENUS,
-      membershipPackages: DEFAULT_MEMBERSHIP_PACKAGES
+      membershipPackages: DEFAULT_MEMBERSHIP_PACKAGES,
+      pointTransactions: [],
+      customerVouchers: [],
+      rewardSettings: { ...DEFAULT_REWARD_SETTINGS },
+      passwordResets: []
     };
+    this.data.vouchers = [...DEFAULT_VOUCHERS, ...DEFAULT_REDEEMABLE_VOUCHERS];
 
     // Pre-generate schedules for the next 7 days
     this.generateSchedulesForNextNDays(7);
@@ -516,9 +635,12 @@ export class DB {
 
   private static save() {
     try {
-      fs.writeFileSync(DB_FILE_PATH, JSON.stringify(this.data, null, 2), 'utf-8');
+      const tmpPath = `${DB_FILE_PATH}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(this.data, null, 2), 'utf-8');
+      fs.renameSync(tmpPath, DB_FILE_PATH);
     } catch (err) {
       console.error('Failed to save db.json', err);
+      throw err;
     }
   }
 
@@ -644,17 +766,527 @@ export class DB {
   }
 
   // --- USERS API ---
-  public static getUsers() {
-    this.initialize();
-    return this.data.users;
+  private static sanitizeUser(user: StoredUser): UserProfile {
+    const { passwordHash: _passwordHash, ...safeUser } = user;
+    const active = this.isMembershipActive(safeUser);
+    const membershipStatus: 'aktif' | 'kedaluwarsa' | 'nonaktif' =
+      safeUser.membership === 'regular'
+        ? 'nonaktif'
+        : active
+        ? 'aktif'
+        : 'kedaluwarsa';
+    return { ...safeUser, membershipStatus };
   }
 
-  public static getUserById(id: string) {
+  public static isMembershipActive(user?: Pick<UserProfile, 'membership' | 'membershipExpiresAt'> | null): boolean {
+    if (!user || !user.membership || user.membership === 'regular') return false;
+    if (!user.membershipExpiresAt) return false;
+    const exp = new Date(user.membershipExpiresAt).getTime();
+    if (Number.isNaN(exp)) return false;
+    return exp > Date.now();
+  }
+
+  public static ensureMembershipValidity(userId?: string): boolean {
+    this.initialize();
+    let changed = false;
+    const targets = userId ? this.data.users.filter(u => u.id === userId) : this.data.users;
+    targets.forEach(u => {
+      if (u.membership && u.membership !== 'regular') {
+        if (u.membershipExpiresAt) {
+          const exp = new Date(u.membershipExpiresAt).getTime();
+          if (!Number.isNaN(exp) && exp <= Date.now()) {
+            const oldTier = u.membership.toUpperCase();
+            u.membership = 'regular';
+            u.membershipStatus = 'kedaluwarsa';
+            changed = true;
+            this.data.notifications.push({
+              id: `notif-memb-exp-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+              userId: u.id,
+              title: 'Membership Kedaluwarsa',
+              message: `Paket membership ${oldTier} Anda telah berakhir. Perpanjang sekarang untuk kembali menikmati diskon dan pengali poin.`,
+              isRead: false,
+              createdAt: new Date().toISOString()
+            });
+            this.data.logs.push({
+              id: `log-exp-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+              userId: u.id,
+              userEmail: u.email,
+              action: 'MEMBERSHIP_EXPIRED',
+              details: `Membership ${oldTier} kedaluwarsa otomatis dan kembali ke regular.`,
+              createdAt: new Date().toISOString()
+            });
+          }
+        }
+      }
+    });
+    if (changed) this.save();
+    return changed;
+  }
+
+  public static getAdminUsers(): UserProfile[] {
+    this.initialize();
+    const roles = new Set(['admin', 'superadmin', 'operator', 'kasir']);
+    return this.data.users
+      .filter(u => roles.has(u.role) && u.status !== 'nonaktif')
+      .map(u => this.sanitizeUser(u));
+  }
+
+  public static notifyAllAdmins(title: string, message: string, idPrefix = 'notif-admin') {
+    this.initialize();
+    if (!this.data.notifications) this.data.notifications = [];
+    const admins = this.getAdminUsers();
+    const now = new Date().toISOString();
+    admins.forEach((admin, idx) => {
+      this.data.notifications.push({
+        id: `${idPrefix}-${Date.now()}-${idx}-${Math.floor(Math.random() * 1000)}`,
+        userId: admin.id,
+        title,
+        message,
+        isRead: false,
+        createdAt: now
+      });
+    });
+    this.save();
+  }
+
+  public static getMembershipDiscountPercent(user?: UserProfile | null): number {
+    if (!user || !this.isMembershipActive(user)) return 0;
+    const pkg = (this.data.membershipPackages || []).find(p => p.id === user.membership);
+    if (pkg) return Number(pkg.discountPercent) || 0;
+    if (user.membership === 'bronze') return 5;
+    if (user.membership === 'silver') return 10;
+    if (user.membership === 'gold') return 15;
+    return 0;
+  }
+
+  public static getMembershipMultiplier(user?: UserProfile | null): number {
+    const settings = this.getRewardSettings();
+    if (!user || !this.isMembershipActive(user)) return 1.0;
+    if (user.membership === 'bronze') return Number(settings.bronzeMultiplier) || 1.0;
+    if (user.membership === 'silver') return Number(settings.silverMultiplier) || 1.5;
+    if (user.membership === 'gold') return Number(settings.goldMultiplier) || 2.0;
+    const pkg = (this.data.membershipPackages || []).find(p => p.id === user.membership);
+    return pkg ? Number(pkg.cashbackMultiplier) || 1.0 : 1.0;
+  }
+
+  public static getMembershipPriorityDays(user?: UserProfile | null): number {
+    const settings = this.getRewardSettings();
+    const fallbackRegular = Number(settings.regularPriorityDays) || 2;
+    if (!user || !this.isMembershipActive(user)) return fallbackRegular;
+    const pkg = (this.data.membershipPackages || []).find(p => p.id === user.membership);
+    if (pkg) return Number(pkg.priorityDays) || fallbackRegular;
+    if (user.membership === 'bronze') return 3;
+    if (user.membership === 'silver') return 5;
+    if (user.membership === 'gold') return 7;
+    return fallbackRegular;
+  }
+
+  // --- REWARD SETTINGS & POINT LEDGER ---
+  public static getRewardSettings(): RewardSettings {
+    this.initialize();
+    if (!this.data.rewardSettings) {
+      this.data.rewardSettings = { ...DEFAULT_REWARD_SETTINGS };
+    }
+    return this.data.rewardSettings;
+  }
+
+  public static updateRewardSettings(input: Partial<RewardSettings>): RewardSettings {
+    this.initialize();
+    const current = this.getRewardSettings();
+    const next: RewardSettings = {
+      rupiahPerPoint: Math.max(100, Number(input.rupiahPerPoint ?? current.rupiahPerPoint)),
+      registerBonusPoints: Math.max(0, Number(input.registerBonusPoints ?? current.registerBonusPoints)),
+      referralBonusPoints: Math.max(0, Number(input.referralBonusPoints ?? current.referralBonusPoints)),
+      referrerBonusPoints: Math.max(0, Number(input.referrerBonusPoints ?? current.referrerBonusPoints)),
+      bronzeBonusPoints: Math.max(0, Number(input.bronzeBonusPoints ?? current.bronzeBonusPoints)),
+      silverBonusPoints: Math.max(0, Number(input.silverBonusPoints ?? current.silverBonusPoints)),
+      goldBonusPoints: Math.max(0, Number(input.goldBonusPoints ?? current.goldBonusPoints)),
+      bronzeMultiplier: Math.max(1, Number(input.bronzeMultiplier ?? current.bronzeMultiplier)),
+      silverMultiplier: Math.max(1, Number(input.silverMultiplier ?? current.silverMultiplier)),
+      goldMultiplier: Math.max(1, Number(input.goldMultiplier ?? current.goldMultiplier)),
+      minRedeemPoints: Math.max(1, Number(input.minRedeemPoints ?? current.minRedeemPoints)),
+      defaultVoucherExpiryDays: Math.max(1, Number(input.defaultVoucherExpiryDays ?? current.defaultVoucherExpiryDays)),
+      cancelRefundPercent: Math.min(100, Math.max(0, Number(input.cancelRefundPercent ?? current.cancelRefundPercent))),
+      regularPriorityDays: Math.max(1, Number(input.regularPriorityDays ?? current.regularPriorityDays))
+    };
+    this.data.rewardSettings = next;
+    // Keep membership packages multipliers synced visually
+    if (this.data.membershipPackages) {
+      this.data.membershipPackages.forEach(p => {
+        if (p.id === 'bronze') p.cashbackMultiplier = next.bronzeMultiplier;
+        if (p.id === 'silver') p.cashbackMultiplier = next.silverMultiplier;
+        if (p.id === 'gold') p.cashbackMultiplier = next.goldMultiplier;
+      });
+    }
+    this.save();
+    return next;
+  }
+
+  public static getPointTransactions(userId?: string): PointTransaction[] {
+    this.initialize();
+    const list = this.data.pointTransactions || [];
+    const filtered = userId ? list.filter(t => t.userId === userId) : list;
+    return [...filtered].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  public static addPointTransaction(params: {
+    userId: string;
+    type: PointTransaction['type'];
+    points: number;
+    description: string;
+    bookingId?: string;
+    voucherId?: string;
+    applyToBalance?: boolean;
+  }): PointTransaction | null {
+    this.initialize();
+    if (!this.data.pointTransactions) this.data.pointTransactions = [];
+    const user = this.data.users.find(u => u.id === params.userId);
+    if (!user) return null;
+    if (params.applyToBalance !== false) {
+      user.points = Math.max(0, Math.round(user.points + params.points));
+    }
+    const tx: PointTransaction = {
+      id: `ptx-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+      userId: user.id,
+      type: params.type,
+      points: Math.round(params.points),
+      balanceAfter: user.points,
+      description: params.description,
+      ...(params.bookingId ? { bookingId: params.bookingId } : {}),
+      ...(params.voucherId ? { voucherId: params.voucherId } : {}),
+      createdAt: new Date().toISOString()
+    };
+    this.data.pointTransactions.push(tx);
+    this.save();
+    return tx;
+  }
+
+  // --- CUSTOMER VOUCHERS & REDEMPTION ---
+  public static expireOldCustomerVouchers(): boolean {
+    this.initialize();
+    if (!this.data.customerVouchers) this.data.customerVouchers = [];
+    let changed = false;
+    const now = Date.now();
+    this.data.customerVouchers.forEach(cv => {
+      if (cv.status === 'aktif' && new Date(cv.expiresAt).getTime() <= now) {
+        cv.status = 'kedaluwarsa';
+        changed = true;
+      }
+    });
+    if (changed) this.save();
+    return changed;
+  }
+
+  public static getCustomerVouchers(userId?: string): CustomerVoucher[] {
+    this.initialize();
+    this.expireOldCustomerVouchers();
+    const list = this.data.customerVouchers || [];
+    const filtered = userId ? list.filter(cv => cv.userId === userId) : list;
+    return [...filtered].sort((a, b) => b.redeemedAt.localeCompare(a.redeemedAt));
+  }
+
+  public static redeemVoucher(userId: string, voucherId: string): { customerVoucher: CustomerVoucher; user: UserProfile } {
+    this.initialize();
+    this.expireOldCustomerVouchers();
+    const user = this.data.users.find(u => u.id === userId);
+    if (!user) throw new Error('User tidak ditemukan.');
+    const voucher = this.data.vouchers.find(v => v.id === voucherId);
+    if (!voucher || voucher.status !== 'aktif' || !voucher.isRedeemable) {
+      throw new Error('Voucher tidak tersedia untuk ditukar poin.');
+    }
+    if (voucher.expiresAt && new Date(voucher.expiresAt).getTime() <= Date.now()) {
+      throw new Error('Voucher sudah kedaluwarsa.');
+    }
+    if (typeof voucher.quota === 'number' && voucher.quota > 0 && (voucher.usedCount || 0) >= voucher.quota) {
+      throw new Error('Kuota penukaran voucher sudah habis.');
+    }
+    const settings = this.getRewardSettings();
+    const required = Number(voucher.pointsRequired) || 0;
+    if (required <= 0) throw new Error('Jumlah poin voucher tidak valid.');
+    if (required < settings.minRedeemPoints) {
+      throw new Error(`Minimal penukaran adalah ${settings.minRedeemPoints} poin.`);
+    }
+    if (user.points < required) {
+      throw new Error(`Poin Anda tidak mencukupi. Dibutuhkan ${required} poin, saldo Anda ${user.points} poin.`);
+    }
+
+    // Deduct points atomically
+    user.points -= required;
+    voucher.usedCount = (voucher.usedCount || 0) + 1;
+
+    const suffix = crypto.randomBytes(3).toString('hex').toUpperCase();
+    const uniqueCode = `CV-${voucher.code.replace(/[^A-Z0-9]/gi, '').slice(0, 8).toUpperCase()}-${suffix}`;
+    const expiresAt = new Date();
+    expiresAt.setDate(expiresAt.getDate() + (settings.defaultVoucherExpiryDays || 30));
+
+    if (!this.data.customerVouchers) this.data.customerVouchers = [];
+    const customerVoucher: CustomerVoucher = {
+      id: `cv-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      userId: user.id,
+      voucherId: voucher.id,
+      code: uniqueCode,
+      discountType: voucher.discountType,
+      value: voucher.value,
+      minPurchase: voucher.minPurchase,
+      ...(typeof voucher.maxDiscount === 'number' ? { maxDiscount: voucher.maxDiscount } : {}),
+      pointsSpent: required,
+      status: 'aktif',
+      description: voucher.description,
+      redeemedAt: new Date().toISOString(),
+      expiresAt: expiresAt.toISOString()
+    };
+    this.data.customerVouchers.push(customerVoucher);
+
+    if (!this.data.pointTransactions) this.data.pointTransactions = [];
+    this.data.pointTransactions.push({
+      id: `ptx-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+      userId: user.id,
+      type: 'redeemed',
+      points: -required,
+      balanceAfter: user.points,
+      description: `Tukar poin untuk voucher ${uniqueCode} (${voucher.description})`,
+      voucherId: voucher.id,
+      createdAt: new Date().toISOString()
+    });
+
+    this.data.notifications.push({
+      id: `notif-redeem-${Date.now()}`,
+      userId: user.id,
+      title: 'Voucher Berhasil Ditukar!',
+      message: `${required} poin berhasil ditukar menjadi voucher ${uniqueCode}. Berlaku hingga ${expiresAt.toLocaleDateString('id-ID')}.`,
+      isRead: false,
+      createdAt: new Date().toISOString()
+    });
+
+    this.notifyAllAdmins(
+      'Voucher Ditukar Poin',
+      `${user.name} menukar ${required} poin untuk voucher ${voucher.code} (${uniqueCode}).`,
+      'notif-admin-redeem'
+    );
+
+    this.data.logs.push({
+      id: `log-redeem-${Date.now()}`,
+      userId: user.id,
+      userEmail: user.email,
+      action: 'REDEEM_VOUCHER',
+      details: `Menukar ${required} poin menjadi voucher ${uniqueCode}`,
+      createdAt: new Date().toISOString()
+    });
+
+    this.save();
+    return { customerVoucher, user: this.sanitizeUser(user) };
+  }
+
+  public static validateVoucherForAmount(code: string, userId: string | undefined, subtotal: number): {
+    source: 'global' | 'customer';
+    voucher?: Voucher;
+    customerVoucher?: CustomerVoucher;
+    discountAmount: number;
+    normalizedCode: string;
+    label: string;
+  } {
+    this.initialize();
+    this.expireOldCustomerVouchers();
+    const cleanCode = (code || '').trim().toUpperCase();
+    if (!cleanCode) throw new Error('Kode voucher wajib diisi.');
+
+    // 1. Check customer-specific redeemed vouchers first
+    const cv = (this.data.customerVouchers || []).find(v => v.code.toUpperCase() === cleanCode);
+    if (cv) {
+      if (userId && cv.userId !== userId) {
+        throw new Error('Voucher pribadi ini bukan milik akun Anda.');
+      }
+      if (cv.status === 'digunakan') {
+        throw new Error('Voucher sudah pernah digunakan.');
+      }
+      if (cv.status === 'kedaluwarsa' || new Date(cv.expiresAt).getTime() <= Date.now()) {
+        cv.status = 'kedaluwarsa';
+        this.save();
+        throw new Error('Voucher sudah kedaluwarsa.');
+      }
+      if (subtotal > 0 && subtotal < cv.minPurchase) {
+        throw new Error(`Minimal transaksi untuk voucher ini adalah Rp ${cv.minPurchase.toLocaleString('id-ID')}.`);
+      }
+      let disc = cv.discountType === 'percent' ? Math.round((subtotal * cv.value) / 100) : cv.value;
+      if (typeof cv.maxDiscount === 'number' && cv.maxDiscount > 0) {
+        disc = Math.min(disc, cv.maxDiscount);
+      }
+      disc = Math.min(disc, subtotal);
+      return {
+        source: 'customer',
+        customerVoucher: cv,
+        discountAmount: Math.max(0, disc),
+        normalizedCode: cv.code,
+        label: cv.description
+      };
+    }
+
+    // 2. Check global vouchers (excluding redeemable catalog templates unless redeemed? Allow non-redeemable active vouchers)
+    const v = this.data.vouchers.find(item => item.code.toUpperCase() === cleanCode);
+    if (!v || v.status !== 'aktif') {
+      throw new Error('Voucher tidak valid atau sudah tidak aktif.');
+    }
+    if (v.isRedeemable) {
+      throw new Error('Voucher ini hanya dapat diperoleh melalui penukaran poin di Dashboard User.');
+    }
+    if (v.expiresAt && new Date(v.expiresAt).getTime() <= Date.now()) {
+      throw new Error('Voucher sudah kedaluwarsa.');
+    }
+    if (typeof v.quota === 'number' && v.quota > 0 && (v.usedCount || 0) >= v.quota) {
+      throw new Error('Kuota penggunaan voucher sudah habis.');
+    }
+    if (subtotal > 0 && subtotal < v.minPurchase) {
+      throw new Error(`Minimal transaksi untuk voucher ini adalah Rp ${v.minPurchase.toLocaleString('id-ID')}.`);
+    }
+    let disc = v.discountType === 'percent' ? Math.round((subtotal * v.value) / 100) : v.value;
+    if (typeof v.maxDiscount === 'number' && v.maxDiscount > 0) {
+      disc = Math.min(disc, v.maxDiscount);
+    }
+    disc = Math.min(disc, subtotal);
+    return {
+      source: 'global',
+      voucher: v,
+      discountAmount: Math.max(0, disc),
+      normalizedCode: v.code,
+      label: v.description
+    };
+  }
+
+  public static releaseBookingVoucherIfUnused(booking: Booking) {
+    this.initialize();
+    let changed = false;
+    if (booking.customerVoucherId) {
+      const cv = (this.data.customerVouchers || []).find(item => item.id === booking.customerVoucherId);
+      if (cv && cv.status === 'digunakan' && cv.bookingId === booking.id) {
+        cv.status = new Date(cv.expiresAt).getTime() > Date.now() ? 'aktif' : 'kedaluwarsa';
+        delete cv.usedAt;
+        delete cv.bookingId;
+        changed = true;
+      }
+    } else if (booking.voucherCodeUsed) {
+      const v = this.data.vouchers.find(item => item.code.toUpperCase() === booking.voucherCodeUsed!.toUpperCase());
+      if (v && typeof v.usedCount === 'number' && v.usedCount > 0) {
+        v.usedCount -= 1;
+        changed = true;
+      }
+    }
+    if (changed) this.save();
+  }
+
+  // --- PASSWORD RESET RECORDS ---
+  public static createPasswordResetRecord(record: {
+    userId: string;
+    email: string;
+    codeHash: string;
+    expiresAt: string;
+    createdBy: string;
+  }) {
+    this.initialize();
+    if (!this.data.passwordResets) this.data.passwordResets = [];
+    // Invalidate older unused tokens for this email
+    const cleanEmail = record.email.toLowerCase().trim();
+    this.data.passwordResets.forEach(r => {
+      if (r.email.toLowerCase() === cleanEmail && !r.used) r.used = true;
+    });
+    const item = {
+      id: `pr-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      userId: record.userId,
+      email: cleanEmail,
+      codeHash: record.codeHash,
+      expiresAt: record.expiresAt,
+      used: false,
+      createdAt: new Date().toISOString(),
+      createdBy: record.createdBy
+    };
+    this.data.passwordResets.push(item);
+    this.save();
+    return item;
+  }
+
+  public static consumePasswordResetRecord(email: string, verifyFn: (hash: string) => boolean): string | null {
+    this.initialize();
+    if (!this.data.passwordResets) return null;
+    const cleanEmail = email.toLowerCase().trim();
+    const now = Date.now();
+    const match = this.data.passwordResets.find(
+      r => r.email.toLowerCase() === cleanEmail && !r.used && new Date(r.expiresAt).getTime() > now && verifyFn(r.codeHash)
+    );
+    if (!match) return null;
+    match.used = true;
+    this.save();
+    return match.userId;
+  }
+
+  // --- EXPIRING SOON NOTIFICATIONS ---
+  public static checkExpiringSoonNotifications(userId: string) {
+    this.initialize();
+    this.ensureMembershipValidity(userId);
+    this.expireOldCustomerVouchers();
+    const user = this.data.users.find(u => u.id === userId);
+    if (!user) return;
+    const now = Date.now();
+    const threeDaysMs = 3 * 24 * 60 * 60 * 1000;
+    const todayKey = new Date().toISOString().slice(0, 10);
+    let changed = false;
+
+    if (this.isMembershipActive(user) && user.membershipExpiresAt) {
+      const exp = new Date(user.membershipExpiresAt).getTime();
+      if (exp - now <= threeDaysMs && exp > now) {
+        const tag = `[MEMB-EXP-${todayKey}]`;
+        const already = this.data.notifications.some(n => n.userId === userId && n.message.includes(tag));
+        if (!already) {
+          this.data.notifications.push({
+            id: `notif-memb-soon-${Date.now()}`,
+            userId,
+            title: 'Membership Segera Berakhir',
+            message: `Paket ${user.membership.toUpperCase()} Anda akan berakhir pada ${new Date(exp).toLocaleDateString('id-ID')}. Segera perpanjang agar diskon tetap aktif! ${tag}`,
+            isRead: false,
+            createdAt: new Date().toISOString()
+          });
+          changed = true;
+        }
+      }
+    }
+
+    const activeCVs = (this.data.customerVouchers || []).filter(cv => cv.userId === userId && cv.status === 'aktif');
+    activeCVs.forEach(cv => {
+      const exp = new Date(cv.expiresAt).getTime();
+      if (exp - now <= threeDaysMs && exp > now) {
+        const tag = `[CV-EXP-${cv.code}-${todayKey}]`;
+        const already = this.data.notifications.some(n => n.userId === userId && n.message.includes(tag));
+        if (!already) {
+          this.data.notifications.push({
+            id: `notif-cv-soon-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            userId,
+            title: 'Voucher Segera Kedaluwarsa',
+            message: `Voucher ${cv.code} akan berakhir pada ${new Date(exp).toLocaleDateString('id-ID')}. Gunakan sebelum masa berlaku habis! ${tag}`,
+            isRead: false,
+            createdAt: new Date().toISOString()
+          });
+          changed = true;
+        }
+      }
+    });
+
+    if (changed) this.save();
+  }
+
+  public static getUsers(): UserProfile[] {
+    this.initialize();
+    return this.data.users.map(u => this.sanitizeUser(u));
+  }
+
+  public static getRawUserById(id: string): StoredUser | undefined {
     this.initialize();
     return this.data.users.find(u => u.id === id);
   }
 
-  public static getUserByEmail(email: string) {
+  public static getUserById(id: string): UserProfile | undefined {
+    const found = this.getRawUserById(id);
+    return found ? this.sanitizeUser(found) : undefined;
+  }
+
+  public static getRawUserByEmail(email: string): StoredUser | undefined {
     this.initialize();
     const cleanEmail = email.toLowerCase().trim();
     let searchEmail = cleanEmail;
@@ -664,20 +1296,48 @@ export class DB {
     return this.data.users.find(u => u.email.toLowerCase() === searchEmail);
   }
 
-  public static createUser(user: UserProfile) {
+  public static getUserByEmail(email: string): UserProfile | undefined {
+    const found = this.getRawUserByEmail(email);
+    return found ? this.sanitizeUser(found) : undefined;
+  }
+
+  public static hasConfiguredAdminPassword(): boolean {
+    this.initialize();
+    return this.data.users.some(
+      u => (u.role === 'admin' || u.role === 'superadmin') && Boolean(u.passwordHash)
+    );
+  }
+
+  public static setUserPasswordHash(userId: string, passwordHash: string): UserProfile | null {
+    this.initialize();
+    const idx = this.data.users.findIndex(u => u.id === userId);
+    if (idx !== -1) {
+      this.data.users[idx] = { ...this.data.users[idx], passwordHash };
+      this.save();
+      return this.sanitizeUser(this.data.users[idx]);
+    }
+    return null;
+  }
+
+  public static createUser(user: StoredUser): UserProfile {
     this.initialize();
     this.data.users.push(user);
     this.save();
-    return user;
+    return this.sanitizeUser(user);
   }
 
-  public static updateUser(user: UserProfile) {
+  public static updateUser(user: UserProfile): UserProfile | null {
     this.initialize();
     const idx = this.data.users.findIndex(u => u.id === user.id);
     if (idx !== -1) {
-      this.data.users[idx] = user;
+      const existingHash = this.data.users[idx].passwordHash;
+      const updated: StoredUser = {
+        ...user,
+        ...(existingHash ? { passwordHash: existingHash } : {})
+      };
+      this.data.users[idx] = updated;
       this.save();
-      return user;
+      return this.sanitizeUser(updated);
     }
     return null;
   }
@@ -700,44 +1360,410 @@ export class DB {
     return this.data.bookings.find(b => b.id === id);
   }
 
-  public static createBooking(booking: Booking) {
+  public static createBooking(bookingInput: Booking, opts?: { enforcePriorityWindow?: boolean }): Booking {
     this.initialize();
+    this.ensureMembershipValidity(bookingInput.userId);
+    const user = this.data.users.find(u => u.id === bookingInput.userId);
+    if (!user) throw new Error('User tidak ditemukan.');
+
+    const bookingType = bookingInput.bookingType || 'harian';
+    let computedSubtotal = 0;
+    let normalizedDetails: BookingDetail[] = [];
+
+    if (bookingType === 'membership') {
+      const rawName = (bookingInput.details?.[0]?.courtName || bookingInput.notes || '').toLowerCase();
+      let tier: 'bronze' | 'silver' | 'gold' = 'bronze';
+      if (rawName.includes('gold')) tier = 'gold';
+      else if (rawName.includes('silver')) tier = 'silver';
+      const pkg = (this.data.membershipPackages || []).find(p => p.id === tier);
+      if (!pkg) throw new Error('Paket membership tidak ditemukan.');
+      computedSubtotal = pkg.price;
+      normalizedDetails = [{
+        id: `det-memb-${Date.now()}`,
+        bookingId: bookingInput.id,
+        courtId: `membership-${pkg.id}`,
+        courtName: `Membership ${pkg.name} (1 Bulan)`,
+        date: bookingInput.details?.[0]?.date || new Date().toISOString().split('T')[0],
+        timeSlot: '30 Hari',
+        price: pkg.price
+      }];
+    } else {
+      if (!Array.isArray(bookingInput.details) || bookingInput.details.length === 0) {
+        throw new Error('Pilih minimal satu jadwal lapangan terlebih dahulu.');
+      }
+
+      const priorityDays = this.getMembershipPriorityDays(this.sanitizeUser(user));
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+
+      // 1. Validate unique slots & check availability synchronously (prevent double-booking)
+      const seenSlots = new Set<string>();
+      for (const det of bookingInput.details) {
+        const court = this.data.courts.find(c => c.id === det.courtId);
+        if (!court || court.status !== 'aktif') {
+          throw new Error(`Lapangan tidak ditemukan atau sedang nonaktif.`);
+        }
+        const slotKey = `${det.courtId}|${det.date}|${det.timeSlot}`;
+        if (seenSlots.has(slotKey)) {
+          const err = new Error(`Slot duplikat terdeteksi pada ${court.name} (${det.date} ${det.timeSlot}).`) as Error & { code?: string };
+          err.code = 'SLOT_CONFLICT';
+          throw err;
+        }
+        seenSlots.add(slotKey);
+
+        if (opts?.enforcePriorityWindow !== false) {
+          const targetDate = new Date(`${det.date}T00:00:00`);
+          if (Number.isNaN(targetDate.getTime())) {
+            throw new Error('Format tanggal booking tidak valid.');
+          }
+          const diffDays = Math.round((targetDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+          if (diffDays < 0) {
+            throw new Error('Tidak dapat melakukan booking pada tanggal yang sudah lewat.');
+          }
+          if (diffDays > priorityDays) {
+            throw new Error(`Batas booking akun Anda saat ini adalah H-${priorityDays}. Upgrade membership untuk prioritas booking lebih awal.`);
+          }
+        }
+
+        // Ensure schedule exists for the requested date
+        this.getSchedules(det.courtId, det.date);
+        const slot = this.data.schedules.find(
+          s => s.courtId === det.courtId && s.date === det.date && s.timeSlot === det.timeSlot
+        );
+        if (!slot) {
+          throw new Error(`Slot waktu ${det.timeSlot} pada ${det.date} tidak tersedia.`);
+        }
+        if (slot.status !== 'tersedia') {
+          const err = new Error(`Slot ${court.name} pada ${det.date} jam ${det.timeSlot} sudah dipesan atau dikunci. Silakan pilih jam lain.`) as Error & { code?: string };
+          err.code = 'SLOT_CONFLICT';
+          throw err;
+        }
+
+        const authoritativePrice = slot.price || court.price;
+        computedSubtotal += authoritativePrice;
+        normalizedDetails.push({
+          id: det.id || `det-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+          bookingId: bookingInput.id,
+          courtId: court.id,
+          courtName: court.name,
+          date: det.date,
+          timeSlot: det.timeSlot,
+          price: authoritativePrice
+        });
+      }
+    }
+
+    // 2. Server-side membership discount (only if membership is ACTIVE and NOT expired)
+    let membershipDiscountAmount = 0;
+    if (bookingType !== 'membership') {
+      const discountPct = this.getMembershipDiscountPercent(this.sanitizeUser(user));
+      membershipDiscountAmount = Math.round((computedSubtotal * discountPct) / 100);
+    }
+
+    // 3. Server-side voucher discount (global or customer voucher)
+    let voucherDiscountAmount = 0;
+    let voucherCodeUsed: string | undefined;
+    let customerVoucherId: string | undefined;
+    const requestedCode = (bookingInput.promoCode || bookingInput.voucherCodeUsed || '').trim();
+    if (requestedCode && bookingType !== 'membership') {
+      const afterMembership = Math.max(0, computedSubtotal - membershipDiscountAmount);
+      const checked = this.validateVoucherForAmount(requestedCode, user.id, afterMembership);
+      voucherDiscountAmount = checked.discountAmount;
+      voucherCodeUsed = checked.normalizedCode;
+      if (checked.source === 'customer' && checked.customerVoucher) {
+        customerVoucherId = checked.customerVoucher.id;
+      }
+    }
+
+    const totalDiscount = Math.min(computedSubtotal, membershipDiscountAmount + voucherDiscountAmount);
+    const finalAmount = Math.max(0, computedSubtotal - totalDiscount);
+
+    const bookingId = bookingInput.id || `book-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const invoiceNumber =
+      bookingInput.invoiceNumber ||
+      `INV-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`;
+
+    const booking: Booking = {
+      ...bookingInput,
+      id: bookingId,
+      invoiceNumber,
+      courtCategory: 'futsal',
+      totalAmount: computedSubtotal,
+      discountAmount: totalDiscount,
+      membershipDiscountAmount,
+      voucherDiscountAmount,
+      ...(voucherCodeUsed ? { voucherCodeUsed, promoCode: voucherCodeUsed } : {}),
+      ...(customerVoucherId ? { customerVoucherId } : {}),
+      finalAmount,
+      status: 'menunggu_pembayaran',
+      bookingType,
+      details: normalizedDetails.map(d => ({ ...d, bookingId })),
+      createdAt: new Date().toISOString()
+    };
+
+    // 4. Commit atomically: booking + reserve slots + mark voucher used
     this.data.bookings.push(booking);
-    
-    // Auto reserve schedule slots
-    booking.details.forEach(det => {
-      this.updateScheduleSlot(det.courtId, det.date, det.timeSlot, 'dipesan');
+
+    if (bookingType !== 'membership') {
+      booking.details.forEach(det => {
+        const slot = this.data.schedules.find(
+          s => s.courtId === det.courtId && s.date === det.date && s.timeSlot === det.timeSlot
+        );
+        if (slot) slot.status = 'dipesan';
+      });
+    }
+
+    if (customerVoucherId) {
+      const cv = (this.data.customerVouchers || []).find(item => item.id === customerVoucherId);
+      if (cv) {
+        cv.status = 'digunakan';
+        cv.usedAt = new Date().toISOString();
+        cv.bookingId = booking.id;
+      }
+    } else if (voucherCodeUsed) {
+      const v = this.data.vouchers.find(item => item.code.toUpperCase() === voucherCodeUsed!.toUpperCase());
+      if (v) {
+        v.usedCount = (v.usedCount || 0) + 1;
+      }
+    }
+
+    // Status history
+    if (!this.data.bookingStatusHistory) this.data.bookingStatusHistory = [];
+    this.data.bookingStatusHistory.push({
+      id: `history-${Date.now()}`,
+      bookingId: booking.id,
+      status: 'menunggu_pembayaran',
+      changedBy: user.name,
+      notes: 'Booking berhasil dibuat. Menunggu pembayaran dari customer.',
+      createdAt: new Date().toISOString()
     });
 
-    // Award point reward with membership cashback multiplier
+    // Activity log (NO points awarded yet! Points are awarded strictly after payment approval)
+    this.data.logs.push({
+      id: `log-book-${Date.now()}`,
+      userId: user.id,
+      userEmail: user.email,
+      action: 'CREATE_BOOKING',
+      details: `Membuat booking #${booking.invoiceNumber} (${bookingType}) total Rp ${finalAmount.toLocaleString('id-ID')}. Menunggu pembayaran.`,
+      createdAt: new Date().toISOString()
+    });
+
+    // Notification for customer
+    this.data.notifications.push({
+      id: `notif-book-${Date.now()}`,
+      userId: user.id,
+      title: 'Booking Berhasil Dibuat!',
+      message: `Booking #${booking.invoiceNumber} berhasil dibuat (Rp ${finalAmount.toLocaleString('id-ID')}). Silakan lakukan pembayaran dan unggah bukti agar dapat diverifikasi admin.`,
+      isRead: false,
+      createdAt: new Date().toISOString()
+    });
+
+    // Notification for all admins
+    const admins = this.getAdminUsers();
+    const now = new Date().toISOString();
+    admins.forEach((admin, idx) => {
+      this.data.notifications.push({
+        id: `notif-admin-book-${Date.now()}-${idx}`,
+        userId: admin.id,
+        title: bookingType === 'membership' ? 'Pembelian Membership Baru!' : 'Booking Baru Masuk!',
+        message: `${user.name} membuat pesanan #${booking.invoiceNumber} sebesar Rp ${finalAmount.toLocaleString('id-ID')}.`,
+        isRead: false,
+        createdAt: now
+      });
+    });
+
+    this.save();
+    return booking;
+  }
+
+  public static awardBookingPointsOnce(bookingId: string): number {
+    this.initialize();
+    const booking = this.data.bookings.find(b => b.id === bookingId);
+    if (!booking || booking.pointsAwardedAt || booking.bookingType === 'membership') return 0;
+
     const user = this.data.users.find(u => u.id === booking.userId);
-    if (user) {
-      let cashbackMultiplier = 1.0;
-      if (user.membership && user.membership !== 'regular') {
-        const pkg = (this.data.membershipPackages || []).find(p => p.id === user.membership);
-        if (pkg) {
-          cashbackMultiplier = pkg.cashbackMultiplier;
-        } else if (user.membership === 'silver') {
-          cashbackMultiplier = 1.5;
-        } else if (user.membership === 'gold') {
-          cashbackMultiplier = 2.0;
-        }
-      }
-      const awardedPoints = Math.floor((booking.finalAmount / 1000) * cashbackMultiplier);
-      user.points += awardedPoints;
-      
-      // Auto add log
-      this.addLog(user.id, user.email, 'CREATE_BOOKING', `Membuat booking #${booking.invoiceNumber}, mendapatkan ${awardedPoints} Points.`);
-      // Auto add notification
-      this.addNotification({
-        id: `notif-${Date.now()}`,
+    if (!user) return 0;
+
+    this.ensureMembershipValidity(user.id);
+    const settings = this.getRewardSettings();
+    const multiplier = this.getMembershipMultiplier(this.sanitizeUser(user));
+    const basePoints = Math.floor(booking.finalAmount / Math.max(100, settings.rupiahPerPoint));
+    const awarded = Math.max(0, Math.floor(basePoints * multiplier));
+
+    booking.pointsAwarded = awarded;
+    booking.pointsAwardedAt = new Date().toISOString();
+
+    if (awarded > 0) {
+      user.points += awarded;
+      if (!this.data.pointTransactions) this.data.pointTransactions = [];
+      this.data.pointTransactions.push({
+        id: `ptx-earn-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
         userId: user.id,
-        title: 'Booking Berhasil Dibuat!',
-        message: `Booking #${booking.invoiceNumber} berhasil dibuat. Silakan unggah bukti pembayaran agar dapat segera dikonfirmasi.`,
+        type: 'earned',
+        points: awarded,
+        balanceAfter: user.points,
+        description: `Poin reward booking #${booking.invoiceNumber} (pengali ${multiplier}x)`,
+        bookingId: booking.id,
+        createdAt: new Date().toISOString()
+      });
+
+      this.data.notifications.push({
+        id: `notif-pts-${Date.now()}`,
+        userId: user.id,
+        title: `Poin Reward Masuk (+${awarded})!`,
+        message: `Pembayaran #${booking.invoiceNumber} terverifikasi! Anda mendapatkan +${awarded} poin (pengali ${multiplier}x).`,
         isRead: false,
         createdAt: new Date().toISOString()
       });
     }
+
+    this.save();
+    return awarded;
+  }
+
+  public static activateMembershipFromBookingOnce(bookingId: string): { activated: boolean; tier?: 'bronze' | 'silver' | 'gold'; bonusPoints?: number } {
+    this.initialize();
+    const booking = this.data.bookings.find(b => b.id === bookingId);
+    if (!booking || booking.bookingType !== 'membership' || booking.membershipBonusAwardedAt) {
+      return { activated: false };
+    }
+    const targetUser = this.data.users.find(u => u.id === booking.userId);
+    if (!targetUser) return { activated: false };
+
+    const hint = `${booking.notes || ''} ${booking.details?.[0]?.courtName || ''}`.toLowerCase();
+    let tier: 'bronze' | 'silver' | 'gold' = 'bronze';
+    if (hint.includes('gold')) tier = 'gold';
+    else if (hint.includes('silver')) tier = 'silver';
+
+    const settings = this.getRewardSettings();
+    const bonusPoints =
+      tier === 'gold'
+        ? settings.goldBonusPoints
+        : tier === 'silver'
+        ? settings.silverBonusPoints
+        : settings.bronzeBonusPoints;
+
+    const now = new Date();
+    const currentExpiry =
+      targetUser.membership === tier && targetUser.membershipExpiresAt
+        ? new Date(targetUser.membershipExpiresAt)
+        : null;
+    const baseDate = currentExpiry && currentExpiry.getTime() > now.getTime() ? currentExpiry : now;
+    const expiresAt = new Date(baseDate);
+    expiresAt.setDate(expiresAt.getDate() + 30);
+
+    targetUser.membership = tier;
+    targetUser.membershipStatus = 'aktif';
+    targetUser.membershipActivatedAt = now.toISOString();
+    targetUser.membershipExpiresAt = expiresAt.toISOString();
+    booking.membershipBonusAwardedAt = now.toISOString();
+
+    if (bonusPoints > 0) {
+      targetUser.points += bonusPoints;
+      if (!this.data.pointTransactions) this.data.pointTransactions = [];
+      this.data.pointTransactions.push({
+        id: `ptx-memb-${Date.now()}`,
+        userId: targetUser.id,
+        type: 'bonus',
+        points: bonusPoints,
+        balanceAfter: targetUser.points,
+        description: `Bonus aktivasi membership ${tier.toUpperCase()} (#${booking.invoiceNumber})`,
+        bookingId: booking.id,
+        createdAt: now.toISOString()
+      });
+    }
+
+    this.data.notifications.push({
+      id: `notif-memb-active-${Date.now()}`,
+      userId: targetUser.id,
+      title: `Membership ${tier.toUpperCase()} Aktif!`,
+      message: `Paket membership ${tier.toUpperCase()} Anda aktif hingga ${expiresAt.toLocaleDateString('id-ID')}. Bonus +${bonusPoints} poin telah ditambahkan.`,
+      isRead: false,
+      createdAt: now.toISOString()
+    });
+
+    this.data.logs.push({
+      id: `log-memb-${Date.now()}`,
+      userId: targetUser.id,
+      userEmail: targetUser.email,
+      action: 'ACTIVATE_MEMBERSHIP',
+      details: `Aktivasi membership ${tier.toUpperCase()} (#${booking.invoiceNumber}) berlaku hingga ${expiresAt.toISOString()}.`,
+      createdAt: now.toISOString()
+    });
+
+    this.save();
+    return { activated: true, tier, bonusPoints };
+  }
+
+  public static cancelBooking(bookingId: string, cancelledBy: string, reason?: string): Booking | null {
+    this.initialize();
+    const booking = this.data.bookings.find(b => b.id === bookingId);
+    if (!booking) return null;
+
+    const alreadyCancelled = booking.status === 'booking_dibatalkan';
+    if (alreadyCancelled) return booking;
+
+    const wasPaid = ['pembayaran_diterima', 'booking_diproses', 'dikonfirmasi', 'booking_selesai', 'selesai'].includes(booking.status);
+    booking.status = 'booking_dibatalkan';
+    booking.cancelledAt = new Date().toISOString();
+    booking.cancelReason = reason || 'Dibatalkan oleh pengguna/admin.';
+
+    // Release slots
+    if (booking.bookingType !== 'membership') {
+      booking.details.forEach(det => {
+        const slot = this.data.schedules.find(
+          s => s.courtId === det.courtId && s.date === det.date && s.timeSlot === det.timeSlot
+        );
+        if (slot && slot.status === 'dipesan') slot.status = 'tersedia';
+      });
+    }
+
+    if (!wasPaid) {
+      // Restore unused voucher
+      this.releaseBookingVoucherIfUnused(booking);
+    } else if (!booking.pointsRefunded && booking.bookingType !== 'membership') {
+      // Apply cancel refund policy in points
+      const user = this.data.users.find(u => u.id === booking.userId);
+      if (user) {
+        const settings = this.getRewardSettings();
+        const refundRupiah = Math.round(booking.finalAmount * (settings.cancelRefundPercent / 100));
+        const refundPoints = Math.floor(refundRupiah / Math.max(100, settings.rupiahPerPoint));
+        booking.pointsRefunded = refundPoints;
+        if (refundPoints > 0) {
+          user.points += refundPoints;
+          if (!this.data.pointTransactions) this.data.pointTransactions = [];
+          this.data.pointTransactions.push({
+            id: `ptx-refund-${Date.now()}`,
+            userId: user.id,
+            type: 'refund',
+            points: refundPoints,
+            balanceAfter: user.points,
+            description: `Refund ${settings.cancelRefundPercent}% pembatalan booking #${booking.invoiceNumber}`,
+            bookingId: booking.id,
+            createdAt: new Date().toISOString()
+          });
+        }
+      }
+    }
+
+    if (!this.data.bookingStatusHistory) this.data.bookingStatusHistory = [];
+    this.data.bookingStatusHistory.push({
+      id: `history-cancel-${Date.now()}`,
+      bookingId: booking.id,
+      status: 'booking_dibatalkan',
+      changedBy: cancelledBy,
+      notes: reason || 'Booking dibatalkan.',
+      createdAt: new Date().toISOString()
+    });
+
+    this.data.notifications.push({
+      id: `notif-cancel-${Date.now()}`,
+      userId: booking.userId,
+      title: 'Booking Dibatalkan',
+      message: `Booking #${booking.invoiceNumber} telah dibatalkan.${booking.pointsRefunded ? ` Refund +${booking.pointsRefunded} poin telah masuk ke akun Anda.` : ''}`,
+      isRead: false,
+      createdAt: new Date().toISOString()
+    });
 
     this.save();
     return booking;
@@ -750,25 +1776,41 @@ export class DB {
       const oldBooking = this.data.bookings[idx];
       this.data.bookings[idx] = booking;
 
-      // Handle cancel slots release
-      if (booking.status === 'ditolak' || booking.status === 'expired') {
-        booking.details.forEach(det => {
-          this.updateScheduleSlot(det.courtId, det.date, det.timeSlot, 'tersedia');
-        });
+      // Handle cancel / reject slots release
+      if (
+        booking.status === 'ditolak' ||
+        booking.status === 'pembayaran_ditolak' ||
+        booking.status === 'expired' ||
+        booking.status === 'booking_dibatalkan'
+      ) {
+        if (booking.bookingType !== 'membership') {
+          booking.details.forEach(det => {
+            const slot = this.data.schedules.find(
+              s => s.courtId === det.courtId && s.date === det.date && s.timeSlot === det.timeSlot
+            );
+            if (slot && slot.status === 'dipesan') slot.status = 'tersedia';
+          });
+        }
       }
 
-      // Handle custom log/notif on status transition
       if (oldBooking.status !== booking.status) {
-        this.addNotification({
+        this.data.notifications.push({
           id: `notif-${Date.now()}-${booking.status}`,
           userId: booking.userId,
-          title: `Status Booking: ${booking.status.toUpperCase()}`,
-          message: `Booking #${booking.invoiceNumber} status Anda telah diupdate menjadi ${booking.status}.`,
+          title: `Status Booking: ${booking.status.replace(/_/g, ' ').toUpperCase()}`,
+          message: `Booking #${booking.invoiceNumber} status Anda telah diupdate menjadi ${booking.status.replace(/_/g, ' ')}.`,
           isRead: false,
           createdAt: new Date().toISOString()
         });
 
-        this.addLog('admin', 'admin@utmsport.com', 'UPDATE_BOOKING_STATUS', `Update booking #${booking.invoiceNumber} status menjadi ${booking.status}`);
+        this.data.logs.push({
+          id: `log-upd-${Date.now()}`,
+          userId: 'admin',
+          userEmail: 'admin@utmsport.com',
+          action: 'UPDATE_BOOKING_STATUS',
+          details: `Update booking #${booking.invoiceNumber} status menjadi ${booking.status}`,
+          createdAt: new Date().toISOString()
+        });
       }
 
       this.save();
@@ -1030,7 +2072,9 @@ export class DB {
   public static getNotifications(userId: string) {
     this.initialize();
     if (!this.data.notifications) this.data.notifications = [];
-    return this.data.notifications.filter(n => n.userId === userId);
+    return this.data.notifications
+      .filter(n => n.userId === userId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
   public static addNotification(notif: AppNotification) {
@@ -1102,7 +2146,10 @@ export class DB {
 
   public static getPaymentByBookingId(bookingId: string) {
     this.initialize();
-    return (this.data.payments || []).find(p => p.bookingId === bookingId);
+    const matches = (this.data.payments || []).filter(p => p.bookingId === bookingId);
+    if (matches.length === 0) return undefined;
+    // Always return the most recently submitted payment record
+    return matches.sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
   }
 
   public static createPayment(payment: Payment) {
@@ -1115,7 +2162,7 @@ export class DB {
       id: `history-${Date.now()}`,
       bookingId: payment.bookingId,
       status: 'pembayaran_dikirim',
-      changedBy: 'user',
+      changedBy: payment.senderName || 'user',
       notes: `Bukti pembayaran diunggah oleh ${payment.senderName}. Nominal: Rp ${payment.amountTransfer.toLocaleString('id-ID')}`,
       createdAt: new Date().toISOString()
     });

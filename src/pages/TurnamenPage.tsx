@@ -140,7 +140,7 @@ export default function TurnamenPage() {
               
               <div className="flex justify-between items-center border-b border-gray-100 dark:border-gray-800 pb-3">
                 <div>
-                  <span className="text-[10px] bg-sport-green text-sport-dark px-2.5 py-0.5 rounded-full uppercase font-bold tracking-wider">REGISTRASI CLUB</span>
+                  <span className="text-[11px] text-[#0F766E] uppercase font-bold tracking-wider">Registrasi Klub</span>
                   <h4 className="font-extrabold text-sm text-gray-900 dark:text-white mt-1">Form Registrasi Turnamen</h4>
                 </div>
                 <button type="button" onClick={() => setSelectedTournament(null)} className="p-1 hover:bg-gray-100 rounded-full text-gray-500">✕</button>
@@ -191,7 +191,7 @@ export default function TurnamenPage() {
                 <button 
                   type="submit"
                   disabled={isRegistered}
-                  className="px-5 py-2 bg-sport-green hover:bg-sport-green-bright text-sport-dark font-extrabold text-xs rounded-xl shadow-md cursor-pointer disabled:opacity-40"
+                  className="px-5 py-2.5 bg-[#A3E635] hover:bg-[#BEF264] text-[#064E3B] font-bold text-xs rounded-full shadow-sm cursor-pointer disabled:opacity-40"
                 >
                   {isRegistered ? 'Mendaftarkan...' : 'Kirim Berkas'}
                 </button>

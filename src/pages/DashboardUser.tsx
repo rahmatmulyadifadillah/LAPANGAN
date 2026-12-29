@@ -8,7 +8,7 @@ import {
   User, Calendar, Compass, Award, Star, Settings, Key, 
   Trash2, Upload, Printer, Download, Sparkles, HelpCircle, Phone, CreditCard, LogOut, X
 } from 'lucide-react';
-import { UserProfile, Booking, BookingStatus, Payment, MembershipPackage } from '../types';
+import { UserProfile, Booking, BookingStatus, Payment, MembershipPackage, Voucher, CustomerVoucher, PointTransaction, RewardSettings } from '../types';
 import { API } from '../api';
 
 interface DashboardUserProps {
@@ -46,7 +46,7 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
       }
     };
   };
-  const [activeTab, setActiveTab] = useState<'profil' | 'bookings' | 'riwayatPembayaran' | 'referral' | 'membership'>('bookings');
+  const [activeTab, setActiveTab] = useState<'profil' | 'bookings' | 'riwayatPembayaran' | 'referral' | 'rewards' | 'membership'>('bookings');
   
   const [selectedBookingForReceipt, setSelectedBookingForReceipt] = useState<Booking | null>(null);
   
@@ -54,6 +54,7 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
   const [buyingMembershipTier, setBuyingMembershipTier] = useState<string | null>(null);
   const [membershipPaymentMethod, setMembershipPaymentMethod] = useState('');
   const [membershipProofImage, setMembershipProofImage] = useState<string | null>(null);
+  const [membershipProofFileName, setMembershipProofFileName] = useState<string>('bukti-membership.jpg');
   const [isUploadingMembership, setIsUploadingMembership] = useState(false);
   const [bankAccounts, setBankAccounts] = useState<any[]>([]);
   const [membershipPackagesList, setMembershipPackagesList] = useState<MembershipPackage[]>([]);
@@ -61,16 +62,36 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
   // Proof upload overlay state
   const [uploadingBooking, setUploadingBooking] = useState<Booking | null>(null);
   const [proofImage, setProofImage] = useState<string | null>(null);
+  const [proofFileName, setProofFileName] = useState<string>('bukti-bayar.jpg');
+
+  // Points & Vouchers state
+  const [pointHistory, setPointHistory] = useState<PointTransaction[]>([]);
+  const [customerVouchers, setCustomerVouchers] = useState<CustomerVoucher[]>([]);
+  const [redeemableVouchers, setRedeemableVouchers] = useState<Voucher[]>([]);
+  const [rewardSettings, setRewardSettings] = useState<RewardSettings | null>(null);
+  const [redeemingId, setRedeemingId] = useState<string | null>(null);
+
+  // Change Password state
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [changingPassword, setChangingPassword] = useState(false);
+
+  // Inline feedback banner
+  const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const showNotice = (type: 'success' | 'error', text: string) => {
+    setNotice({ type, text });
+    window.setTimeout(() => setNotice(null), 5000);
+  };
 
   // Load user bookings and bank accounts with real-time polling
   useEffect(() => {
     if (!user) return;
 
     const loadUserData = () => {
-      // Load user details to sync membership/points/etc. in real-time
-      API.getUsers()
-        .then(usersList => {
-          const freshUser = usersList.find(u => u.id === user.id);
+      // Load current user details to sync membership/points/etc. in real-time
+      API.getMe()
+        .then(freshUser => {
           if (freshUser) {
             const hasChanged = 
               freshUser.membership !== user.membership ||
@@ -89,23 +110,25 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
             }
           }
         })
-        .catch(console.error);
+        .catch((err) => { if (err?.status !== 401) console.error(err); });
 
       API.getBookings()
         .then(res => {
           const myBooks = res.filter(b => b.userId === user.id);
           setBookings(myBooks);
           
-          // Load related payments
           API.getPayments()
             .then(payRes => {
               const myBookingIds = myBooks.map(b => b.id);
               const myPayments = payRes.filter(p => myBookingIds.includes(p.bookingId));
               setUserPayments(myPayments);
             })
-            .catch(console.error);
+            .catch((err) => { if (err?.status !== 401) console.error(err); });
         })
-        .catch(console.error);
+        .catch((err) => { if (err?.status !== 401) console.error(err); });
+
+      API.getPointHistory().then(setPointHistory).catch(() => {});
+      API.getCustomerVouchers().then(setCustomerVouchers).catch(() => {});
     };
 
     loadUserData();
@@ -117,6 +140,14 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
     API.getMembershipPackages()
       .then(setMembershipPackagesList)
       .catch(console.error);
+
+    API.getVouchers()
+      .then(list => setRedeemableVouchers((list || []).filter(v => v.isRedeemable && v.status === 'aktif')))
+      .catch(() => {});
+
+    API.getRewardSettings()
+      .then(setRewardSettings)
+      .catch(() => {});
 
     // Poll every 4 seconds for real-time state synchronization
     const interval = setInterval(loadUserData, 4000);
@@ -156,35 +187,69 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
   };
 
   const handleCancelBooking = async (booking: Booking) => {
-    if (!window.confirm('Apakah Anda yakin ingin membatalkan sewa lapangan ini? Pembatalan akan mengembalikan 80% nominal sewa dalam bentuk Point Reward.')) {
+    const pct = rewardSettings?.cancelRefundPercent ?? 80;
+    const isPaid = ['pembayaran_diterima', 'booking_diproses', 'dikonfirmasi', 'booking_selesai', 'selesai'].includes(booking.status);
+    const confirmMsg = isPaid
+      ? `Apakah Anda yakin ingin membatalkan booking #${booking.invoiceNumber}? Refund sebesar ${pct}% akan dikreditkan ke saldo Point Reward Anda.`
+      : `Apakah Anda yakin ingin membatalkan booking #${booking.invoiceNumber}?`;
+    if (!window.confirm(confirmMsg)) {
       return;
     }
 
-    const pointsRefunded = Math.floor((booking.finalAmount * 0.8) / 100); // 80% point reward credit
-
-    const updated: Booking = {
-      ...booking,
-      status: 'ditolak', // cancel releases slots in backend
-      notes: `${booking.notes || ''} (Dibatalkan oleh user. Refund +${pointsRefunded} Points)`
-    };
-
     try {
-      const res = await API.updateBooking(updated);
-      
-      // Update local bookings state
+      const res = await API.cancelBooking(booking.id, 'Dibatalkan oleh customer melalui Dashboard.');
       setBookings(prev => prev.map(b => b.id === booking.id ? res : b));
-
-      // Update user points
-      const updatedUser: UserProfile = {
-        ...user,
-        points: user.points + pointsRefunded
-      };
-      const resUser = await API.updateUser(updatedUser);
-      onUpdateUser(resUser);
-
-      alert(`Pemesanan berhasil dibatalkan. +${pointsRefunded} Point Reward telah dikreditkan ke akun Anda.`);
+      const freshUser = await API.getMe();
+      onUpdateUser(freshUser);
+      API.getPointHistory().then(setPointHistory).catch(() => {});
+      showNotice(
+        'success',
+        res.pointsRefunded
+          ? `Booking #${booking.invoiceNumber} dibatalkan. Refund +${res.pointsRefunded} poin telah masuk ke akun Anda.`
+          : `Booking #${booking.invoiceNumber} berhasil dibatalkan.`
+      );
     } catch (err: any) {
-      alert(`Gagal membatalkan: ${err.message}`);
+      showNotice('error', `Gagal membatalkan: ${err.message}`);
+    }
+  };
+
+  const handleRedeemVoucher = async (voucher: Voucher) => {
+    if (!voucher.id || redeemingId) return;
+    setRedeemingId(voucher.id);
+    try {
+      const res = await API.redeemVoucher(voucher.id);
+      onUpdateUser(res.user);
+      setCustomerVouchers(prev => [res.customerVoucher, ...prev]);
+      API.getPointHistory().then(setPointHistory).catch(() => {});
+      showNotice('success', `Berhasil menukar poin! Kode voucher Anda: ${res.customerVoucher.code}`);
+    } catch (err: any) {
+      showNotice('error', err.message || 'Gagal menukar poin.');
+    } finally {
+      setRedeemingId(null);
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newPassword.length < 6) {
+      showNotice('error', 'Password baru minimal 6 karakter.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      showNotice('error', 'Konfirmasi password baru tidak cocok.');
+      return;
+    }
+    setChangingPassword(true);
+    try {
+      const res = await API.changePassword(currentPassword, newPassword);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      showNotice('success', res.message || 'Password berhasil diperbarui.');
+    } catch (err: any) {
+      showNotice('error', err.message || 'Gagal mengubah password.');
+    } finally {
+      setChangingPassword(false);
     }
   };
 
@@ -208,10 +273,10 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
     `).join('');
 
     const qrGridHtml = Array.from({length: 16}).map((_, i) => `
-      <div style="background-color: ${(i * 7 + 13) % 3 === 0 ? '#0B2F64' : 'transparent'}; width: 100%; height: 100%; border-radius: 2px;"></div>
+      <div style="background-color: ${(i * 7 + 13) % 3 === 0 ? '#064E3B' : 'transparent'}; width: 100%; height: 100%; border-radius: 2px;"></div>
     `).join('');
 
-    const isLunas = booking.status === 'dikonfirmasi' || booking.status === 'selesai' || booking.status === 'booking_diproses' || booking.status === 'booking_selesai';
+    const isLunas = booking.status === 'dikonfirmasi' || booking.status === 'selesai' || booking.status === 'booking_diproses' || booking.status === 'booking_selesai' || booking.status === 'pembayaran_diterima';
     const statusText = isLunas ? '✅ LUNAS & TERVERIFIKASI' : (booking.status === 'sedang_diverifikasi' || booking.status === 'diproses') ? '⏳ SEDANG DIVERIFIKASI' : '⚠️ BELUM LUNAS';
     const statusColor = isLunas ? '#065f46' : '#d97706';
     const statusBg = isLunas ? '#ecfdf5' : '#fffbeb';
@@ -246,7 +311,7 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
               box-sizing: border-box;
             }
             .header {
-              background: #0B2F64;
+              background: #064E3B;
               color: #ffffff;
               padding: 30px 24px;
               text-align: center;
@@ -256,13 +321,13 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
               font-size: 20px;
               letter-spacing: 0.05em;
               margin: 0;
-              color: #10B981;
+              color: #A3E635;
             }
             .subtitle {
               font-size: 11px;
               text-transform: uppercase;
               letter-spacing: 0.15em;
-              color: #93c5fd;
+              color: #A7D7BE;
               margin: 4px 0 0 0;
               font-weight: 600;
             }
@@ -363,7 +428,7 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
               position: absolute;
               width: 10px;
               height: 10px;
-              border-color: #10B981;
+              border-color: #0F766E;
               border-style: solid;
             }
             .qr-top-left { top: 6px; left: 6px; border-width: 2.5px 0 0 2.5px; }
@@ -452,7 +517,7 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
                 ` : ''}
                 <div class="total-row">
                   <span>Total Pembayaran</span>
-                  <span style="font-family: monospace; color: #0b2f64; font-weight: 800;">Rp ${booking.finalAmount.toLocaleString('id-ID')}</span>
+                  <span style="font-family: monospace; color: #064E3B; font-weight: 800;">Rp ${booking.finalAmount.toLocaleString('id-ID')}</span>
                 </div>
               </div>
 
@@ -467,7 +532,7 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
                     ${qrGridHtml}
                   </div>
                 </div>
-                <span style="font-size: 9px; font-weight: 800; color: #0B2F64; letter-spacing: 0.15em; font-family: 'JetBrains Mono', monospace; margin-top: 4px;">SCAN CHECK-IN MANDIRI</span>
+                <span style="font-size: 9px; font-weight: 800; color: #064E3B; letter-spacing: 0.15em; font-family: 'JetBrains Mono', monospace; margin-top: 4px;">SCAN CHECK-IN MANDIRI</span>
                 <p style="font-size: 9px; color: #64748b; margin: 4px 0 0 0; text-align: center; line-height: 1.3;">
                   Tunjukkan QR Code di atas pada petugas UTM Sport Arena saat memasuki lapangan.
                 </p>
@@ -545,14 +610,30 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
 
     setIsUploadingMembership(true);
     try {
-      const res = await API.createBooking(newBooking);
-      setBookings(prev => [res, ...prev]);
+      // 1. Upload proof image securely to /uploads/payments/
+      const uploadRes = await API.uploadPaymentProof(membershipProofFileName || 'bukti-membership.jpg', membershipProofImage);
+      // 2. Create authoritative membership booking
+      const createdBooking = await API.createBooking({ ...newBooking, paymentProofUrl: uploadRes.url });
+      // 3. Submit payment record so Admin sees it in Pembayaran Masuk
+      const createdPayment = await API.submitPayment({
+        bookingId: createdBooking.id,
+        senderName: user.name,
+        senderBank: membershipPaymentMethod,
+        paymentMethod: membershipPaymentMethod,
+        amountTransfer: createdBooking.finalAmount,
+        transferDate: new Date().toISOString().split('T')[0],
+        transferTime: new Date().toTimeString().slice(0, 5),
+        paymentProofUrl: uploadRes.url,
+        notes: `Pembayaran paket membership ${tierName.toUpperCase()}`
+      });
+      setBookings(prev => [{ ...createdBooking, status: 'sedang_diverifikasi' }, ...prev]);
+      setUserPayments(prev => [createdPayment, ...prev]);
       setBuyingMembershipTier(null);
       setMembershipPaymentMethod('');
       setMembershipProofImage(null);
-      alert('Pendaftaran membership berhasil diajukan! Admin kami akan memverifikasi bukti pembayaran Anda segera.');
+      showNotice('success', 'Pendaftaran & bukti pembayaran membership berhasil dikirim! Menunggu verifikasi admin.');
     } catch (err: any) {
-      alert('Gagal mengajukan membership: ' + err.message);
+      showNotice('error', 'Gagal mengajukan membership: ' + err.message);
     } finally {
       setIsUploadingMembership(false);
     }
@@ -561,20 +642,26 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
   const handleUploadProofSubmit = async () => {
     if (!uploadingBooking || !proofImage) return;
 
-    const updated: Booking = {
-      ...uploadingBooking,
-      status: 'diproses',
-      paymentProofUrl: proofImage
-    };
-
     try {
-      const res = await API.updateBooking(updated);
-      setBookings(prev => prev.map(b => b.id === uploadingBooking.id ? res : b));
+      const uploadRes = await API.uploadPaymentProof(proofFileName || 'bukti-bayar.jpg', proofImage);
+      const createdPayment = await API.submitPayment({
+        bookingId: uploadingBooking.id,
+        senderName: user.name,
+        senderBank: uploadingBooking.paymentMethod,
+        paymentMethod: uploadingBooking.paymentMethod,
+        amountTransfer: uploadingBooking.finalAmount,
+        transferDate: new Date().toISOString().split('T')[0],
+        transferTime: new Date().toTimeString().slice(0, 5),
+        paymentProofUrl: uploadRes.url,
+        notes: 'Upload ulang bukti pembayaran melalui Dashboard'
+      });
+      setBookings(prev => prev.map(b => b.id === uploadingBooking.id ? { ...b, status: 'sedang_diverifikasi', paymentProofUrl: uploadRes.url } : b));
+      setUserPayments(prev => [createdPayment, ...prev]);
       setUploadingBooking(null);
       setProofImage(null);
-      alert('Bukti pembayaran Anda sukses diunggah! Operator kami akan segera memverifikasi.');
+      showNotice('success', 'Bukti pembayaran berhasil dikirim dan sedang diverifikasi admin.');
     } catch (err: any) {
-      alert(`Gagal mengunggah bukti pembayaran: ${err.message}`);
+      showNotice('error', `Gagal mengunggah bukti pembayaran: ${err.message}`);
     }
   };
 
@@ -611,6 +698,17 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
           </div>
         </div>
 
+        {notice && (
+          <div className={`mb-6 p-3.5 rounded-2xl text-xs font-bold border flex items-center justify-between gap-2 ${
+            notice.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-red-50 border-red-200 text-red-700'
+          }`}>
+            <span>{notice.text}</span>
+            <button onClick={() => setNotice(null)} className="text-current opacity-60 hover:opacity-100 cursor-pointer">✕</button>
+          </div>
+        )}
+
         {/* Navigation Sidebar vs Content Pane */}
         <div className="grid grid-cols-1 lg:grid-cols-4 gap-8">
           
@@ -619,6 +717,7 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
             {[
               { id: 'bookings', label: 'Booking Saya', icon: <Calendar className="w-4.5 h-4.5" /> },
               { id: 'riwayatPembayaran', label: 'Riwayat Pembayaran', icon: <CreditCard className="w-4.5 h-4.5" /> },
+              { id: 'rewards', label: 'Poin & Voucher', icon: <Sparkles className="w-4.5 h-4.5" /> },
               { id: 'profil', label: 'Pengaturan Profil', icon: <User className="w-4.5 h-4.5" /> },
               { id: 'membership', label: 'Paket Membership', icon: <Award className="w-4.5 h-4.5" /> },
               { id: 'referral', label: 'Afiliasi & Referral', icon: <Compass className="w-4.5 h-4.5" /> }
@@ -670,7 +769,7 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
                     <p className="text-sm font-semibold text-gray-400">Anda belum pernah melakukan pemesanan lapangan olahraga.</p>
                     <button 
                       onClick={() => onNavigate('lapangan')}
-                      className="px-5 py-2.5 bg-sport-green hover:bg-sport-green-bright text-sport-dark text-xs font-black rounded-xl transition duration-300"
+                      className="px-5 py-2.5 bg-[#A3E635] hover:bg-[#BEF264] text-[#064E3B] text-xs font-bold rounded-full transition duration-200 cursor-pointer"
                     >
                       Pesan Sekarang
                     </button>
@@ -686,7 +785,7 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
                       // 2. Sedang Diverifikasi
                       const isVerifying = book.status === 'sedang_diverifikasi' || book.status === 'diproses';
                       // 3. Dikonfirmasi
-                      const isConfirmed = book.status === 'dikonfirmasi' || book.status === 'selesai' || book.status === 'booking_diproses' || book.status === 'booking_selesai';
+                      const isConfirmed = book.status === 'dikonfirmasi' || book.status === 'selesai' || book.status === 'booking_diproses' || book.status === 'booking_selesai' || book.status === 'pembayaran_diterima';
                       // 4. Pembayaran Ditolak
                       const isRejected = book.status === 'pembayaran_ditolak' || book.status === 'ditolak' || book.status === 'booking_dibatalkan';
 
@@ -809,10 +908,15 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
 
                                   <div className="space-y-1.5">
                                     <p className="text-xs font-black text-green-700 dark:text-green-400 flex items-center justify-center gap-1">
-                                      <span>✅</span> KUITANSI ELEKTRONIK SAH
+                                      <span>✅</span> DIKONFIRMASI ADMIN • KUITANSI SAH
                                     </p>
                                     <p className="text-[10px] text-gray-500">Gunakan Kode QR diatas untuk verifikasi saat memasuki area lapangan UTM Sport.</p>
-                                    <span className="text-[11px] font-mono font-black text-gray-700 dark:text-white">Total Lunas: Rp {book.finalAmount.toLocaleString('id-ID')}</span>
+                                    <span className="text-[11px] font-mono font-black text-gray-700 dark:text-white block">Total Lunas: Rp {book.finalAmount.toLocaleString('id-ID')}</span>
+                                    {typeof book.pointsAwarded === 'number' && book.pointsAwarded > 0 && (
+                                      <span className="inline-block text-[10px] font-mono font-bold text-[#0F766E] bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
+                                        +{book.pointsAwarded} Poin Reward Masuk
+                                      </span>
+                                    )}
                                   </div>
                                 </div>
                               )}
@@ -821,13 +925,18 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
                                 <div className="space-y-3">
                                   <div className="p-3 bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-900/40 rounded-xl space-y-1">
                                     <p className="text-xs font-black text-red-600 dark:text-red-400 flex items-center gap-1">
-                                      <span>❌</span> Transaksi Gagal / Ditolak
+                                      <span>❌</span> {book.status === 'booking_dibatalkan' ? 'Booking Dibatalkan' : 'Pembayaran Ditolak'}
                                     </p>
                                     <p className="text-[10px] text-red-700 dark:text-red-400 font-medium">
-                                      Alasan: "{book.notes?.includes('Alasan:') ? book.notes.substring(book.notes.indexOf('Alasan:')) : 'Bukti transfer tidak cocok atau kedaluwarsa.'}"
+                                      Alasan: "{associatedPayment?.rejectionReason || book.cancelReason || (book.notes?.includes('Alasan:') ? book.notes.substring(book.notes.indexOf('Alasan:')) : 'Bukti transfer tidak cocok atau kedaluwarsa.')}"
                                     </p>
+                                    {typeof book.pointsRefunded === 'number' && book.pointsRefunded > 0 && (
+                                      <p className="text-[10px] text-emerald-700 font-bold">Refund masuk: +{book.pointsRefunded} poin</p>
+                                    )}
                                   </div>
-                                  <p className="text-[10px] text-gray-500 leading-relaxed">Harap periksa kembali nomor rekening tujuan dan nominal transfer, kemudian kirim ulang bukti bayar yang benar.</p>
+                                  {book.status !== 'booking_dibatalkan' && (
+                                    <p className="text-[10px] text-gray-500 leading-relaxed">Harap periksa kembali nomor rekening tujuan dan nominal transfer, kemudian kirim ulang bukti bayar yang benar.</p>
+                                  )}
                                 </div>
                               )}
                             </div>
@@ -971,8 +1080,144 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
               </div>
             )}
 
+            {/* POIN & VOUCHER TAB */}
+            {activeTab === 'rewards' && (
+              <div className="flex flex-col gap-6 bg-white dark:bg-sport-slate rounded-2xl p-6 shadow-md border border-gray-100 dark:border-gray-800/80">
+                <div className="border-b border-gray-100 dark:border-gray-800 pb-3 flex flex-wrap justify-between items-center gap-2">
+                  <div>
+                    <h3 className="font-bold text-lg text-gray-900 dark:text-white">Poin Reward &amp; Voucher Saya</h3>
+                    <p className="text-xs text-gray-500 mt-0.5">
+                      Poin otomatis ditambahkan setelah pembayaran diverifikasi Admin. Tukarkan poin dengan voucher potongan harga.
+                    </p>
+                  </div>
+                  <div className="px-4 py-2 rounded-xl bg-[#064E3B] text-[#A3E635] font-mono text-sm font-black">
+                    {user.points} POIN
+                  </div>
+                </div>
+
+                {/* Redeemable Vouchers Catalog */}
+                <div className="space-y-3">
+                  <h4 className="text-xs font-bold text-gray-500 uppercase tracking-wider">Tukar Poin Jadi Voucher</h4>
+                  {redeemableVouchers.length === 0 ? (
+                    <p className="text-xs text-gray-400">Belum ada voucher penukaran poin yang aktif saat ini.</p>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                      {redeemableVouchers.map(v => {
+                        const reqPts = v.pointsRequired || 0;
+                        const canRedeem = user.points >= reqPts && (!v.quota || (v.usedCount || 0) < v.quota);
+                        return (
+                          <div key={v.id} className="p-4 rounded-2xl border border-gray-200 bg-gray-50 flex flex-col justify-between gap-3">
+                            <div>
+                              <div className="flex justify-between items-center gap-2">
+                                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-[#064E3B]/10 text-[#064E3B]">{v.code}</span>
+                                <span className="text-xs font-black text-[#0F766E]">{reqPts} Poin</span>
+                              </div>
+                              <p className="text-base font-black text-gray-900 mt-2">
+                                {v.discountType === 'percent' ? `Diskon ${v.value}%` : `Potongan Rp ${v.value.toLocaleString('id-ID')}`}
+                              </p>
+                              <p className="text-[11px] text-gray-500 mt-1">{v.description}</p>
+                              {v.quota ? (
+                                <p className="text-[10px] text-gray-400 mt-1 font-mono">Sisa kuota: {Math.max(0, v.quota - (v.usedCount || 0))}/{v.quota}</p>
+                              ) : null}
+                            </div>
+                            <button
+                              type="button"
+                              disabled={!canRedeem || redeemingId === v.id}
+                              onClick={() => handleRedeemVoucher(v)}
+                              className="w-full py-2 rounded-full bg-[#A3E635] hover:bg-[#BEF264] text-[#064E3B] text-xs font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition"
+                            >
+                              {redeemingId === v.id ? 'Menukar...' : user.points < reqPts ? 'Poin Belum Cukup' : 'Tukar Poin'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* My Redeemed Vouchers */}
+                <div className="space-y-3 border-t border-gray-100 pt-4">
+                  <h4 className="text-xs font-bold text-gray-500 uppercase tracking-wider">Voucher Saya ({customerVouchers.length})</h4>
+                  {customerVouchers.length === 0 ? (
+                    <p className="text-xs text-gray-400">Anda belum memiliki voucher hasil penukaran poin.</p>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {customerVouchers.map(cv => (
+                        <div key={cv.id} className="p-3.5 rounded-xl border border-gray-200 flex items-center justify-between gap-3">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono font-black text-xs text-[#064E3B] select-all">{cv.code}</span>
+                              <span className={`text-[10px] px-2 py-0.5 rounded font-bold uppercase ${
+                                cv.status === 'aktif' ? 'bg-emerald-100 text-emerald-700' : cv.status === 'digunakan' ? 'bg-gray-100 text-gray-600' : 'bg-red-100 text-red-600'
+                              }`}>{cv.status}</span>
+                            </div>
+                            <p className="text-[11px] text-gray-600 mt-1">
+                              {cv.discountType === 'percent' ? `Diskon ${cv.value}%` : `Potongan Rp ${cv.value.toLocaleString('id-ID')}`} • Min. Rp {cv.minPurchase.toLocaleString('id-ID')}
+                            </p>
+                            <p className="text-[10px] text-gray-400 font-mono">
+                              Berlaku s/d {new Date(cv.expiresAt).toLocaleDateString('id-ID')}
+                            </p>
+                          </div>
+                          {cv.status === 'aktif' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard.writeText(cv.code).catch(() => {});
+                                showNotice('success', `Kode voucher ${cv.code} disalin.`);
+                              }}
+                              className="px-3 py-1.5 rounded-lg border border-[#0F766E]/30 text-[#0F766E] text-[10px] font-bold hover:bg-[#0F766E]/10 cursor-pointer shrink-0"
+                            >
+                              Salin
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Point History Ledger */}
+                <div className="space-y-3 border-t border-gray-100 pt-4">
+                  <h4 className="text-xs font-bold text-gray-500 uppercase tracking-wider">Riwayat Poin ({pointHistory.length})</h4>
+                  {pointHistory.length === 0 ? (
+                    <p className="text-xs text-gray-400">Belum ada riwayat transaksi poin.</p>
+                  ) : (
+                    <div className="overflow-x-auto rounded-xl border border-gray-150">
+                      <table className="w-full text-left text-xs">
+                        <thead>
+                          <tr className="bg-gray-100 text-gray-500 font-bold border-b border-gray-200">
+                            <th className="p-3">Tanggal</th>
+                            <th className="p-3">Jenis</th>
+                            <th className="p-3">Keterangan</th>
+                            <th className="p-3 text-right">Poin</th>
+                            <th className="p-3 text-right">Saldo</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-gray-100">
+                          {pointHistory.map(tx => (
+                            <tr key={tx.id}>
+                              <td className="p-3 font-mono text-[11px] text-gray-500 whitespace-nowrap">
+                                {new Date(tx.createdAt).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })}
+                              </td>
+                              <td className="p-3 uppercase text-[10px] font-bold">{tx.type}</td>
+                              <td className="p-3 text-gray-700">{tx.description}</td>
+                              <td className={`p-3 text-right font-mono font-bold ${tx.points >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>
+                                {tx.points >= 0 ? `+${tx.points}` : tx.points}
+                              </td>
+                              <td className="p-3 text-right font-mono font-semibold">{tx.balanceAfter}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* PROFILE SETTINGS TAB */}
             {activeTab === 'profil' && (
+              <div className="flex flex-col gap-6">
               <form onSubmit={handleUpdateProfile} className="flex flex-col gap-6 bg-white dark:bg-sport-slate rounded-2xl p-6 shadow-md border border-gray-100 dark:border-gray-800/80">
                 <h3 className="font-bold text-lg text-gray-900 dark:text-white border-b border-gray-100 dark:border-gray-800 pb-3">Edit Profil Pengguna</h3>
 
@@ -1028,12 +1273,56 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
                 <div className="border-t border-gray-100 dark:border-gray-800 pt-5 flex justify-end gap-2">
                   <button 
                     type="submit"
-                    className="px-5 py-2.5 bg-sport-green hover:bg-sport-green-bright text-sport-dark font-bold text-xs rounded-xl shadow-md hover:scale-105 transition-all cursor-pointer"
+                    className="px-5 py-2.5 bg-[#A3E635] hover:bg-[#BEF264] text-[#064E3B] font-bold text-xs rounded-full shadow-sm transition-all cursor-pointer"
                   >
                     Simpan Perubahan
                   </button>
                 </div>
               </form>
+
+              <form onSubmit={handleChangePassword} className="flex flex-col gap-4 bg-white dark:bg-sport-slate rounded-2xl p-6 shadow-md border border-gray-100 dark:border-gray-800/80">
+                <h3 className="font-bold text-lg text-gray-900 dark:text-white border-b border-gray-100 dark:border-gray-800 pb-3 flex items-center gap-2">
+                  <Key className="w-4 h-4 text-[#0F766E]" /> Ubah Password
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <input
+                    type="password"
+                    required
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    placeholder="Password saat ini"
+                    className="w-full bg-gray-50 border border-gray-200 rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:border-[#0F766E]"
+                  />
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Password baru (min. 6)"
+                    className="w-full bg-gray-50 border border-gray-200 rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:border-[#0F766E]"
+                  />
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={confirmNewPassword}
+                    onChange={(e) => setConfirmNewPassword(e.target.value)}
+                    placeholder="Konfirmasi password baru"
+                    className="w-full bg-gray-50 border border-gray-200 rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:border-[#0F766E]"
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={changingPassword}
+                    className="px-5 py-2.5 bg-[#064E3B] hover:bg-[#0F766E] text-white font-bold text-xs rounded-full cursor-pointer disabled:opacity-40"
+                  >
+                    {changingPassword ? 'Menyimpan...' : 'Perbarui Password'}
+                  </button>
+                </div>
+              </form>
+              </div>
             )}
 
             {/* MEMBERSHIP TAB */}
@@ -1043,11 +1332,16 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
                   <h3 className="font-bold text-lg text-gray-900 dark:text-white">Program Loyalitas Membership</h3>
                   <div className="flex flex-col items-end gap-1">
                     <span className="text-xs bg-sport-navy/10 text-sport-navy dark:bg-sport-green/10 dark:text-sport-green px-2 py-0.5 rounded-full font-bold uppercase">
-                      Aktif: {user.membership || 'Standard'}
+                      {user.membershipStatus === 'aktif' ? `Aktif: ${user.membership}` : user.membershipStatus === 'kedaluwarsa' ? `Kedaluwarsa (${user.membership})` : 'Regular (Non-Member)'}
                     </span>
+                    {user.membershipActivatedAt && (
+                      <span className="text-[10px] text-gray-400 font-mono">
+                        Aktif sejak: {new Date(user.membershipActivatedAt).toLocaleDateString('id-ID', { year: 'numeric', month: 'short', day: 'numeric' })}
+                      </span>
+                    )}
                     {user.membershipExpiresAt && (
                       <span className="text-[10px] text-gray-400 font-mono">
-                        Expires: {new Date(user.membershipExpiresAt).toLocaleDateString('id-ID', { year: 'numeric', month: 'long', day: 'numeric' })}
+                        Berakhir: {new Date(user.membershipExpiresAt).toLocaleDateString('id-ID', { year: 'numeric', month: 'short', day: 'numeric' })}
                       </span>
                     )}
                   </div>
@@ -1059,12 +1353,19 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
 
                 {/* Display Current Pending Requests */}
                 {(() => {
-                  const pendingMemb = bookings.find(b => b.bookingType === 'membership' && b.status === 'diproses');
+                  const pendingMemb = bookings.find(b =>
+                    b.bookingType === 'membership' &&
+                    (b.status === 'diproses' || b.status === 'sedang_diverifikasi' || b.status === 'menunggu_pembayaran')
+                  );
                   if (!pendingMemb) return null;
                   return (
                     <div className="p-4 bg-yellow-500/10 border border-yellow-500/20 rounded-xl text-xs text-yellow-700 dark:text-yellow-400 flex flex-col gap-1.5 animate-pulse">
-                      <span className="font-bold">⏳ Pendaftaran Membership Sedang Diproses</span>
-                      <p>Pendaftaran paket membership Anda sedang diverifikasi oleh admin. Kami akan mengaktifkan benefit Anda secara otomatis setelah pembayaran disetujui.</p>
+                      <span className="font-bold">⏳ Pendaftaran Membership Sedang Diproses ({pendingMemb.invoiceNumber})</span>
+                      <p>
+                        {pendingMemb.status === 'menunggu_pembayaran'
+                          ? 'Silakan selesaikan pembayaran dan unggah bukti transfer melalui tab Riwayat Booking.'
+                          : 'Pendaftaran paket membership Anda sedang diverifikasi oleh admin. Benefit akan aktif otomatis setelah pembayaran disetujui.'}
+                      </p>
                     </div>
                   );
                 })()}
@@ -1143,14 +1444,14 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
                         </div>
                         <button
                           onClick={() => handleBuyMembership(pkg.id)}
-                          disabled={isDowngradeOrCurrent}
+                          disabled={Boolean(isDowngradeOrCurrent && !isCurrent)}
                           className={`w-full py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                             isCurrent 
-                              ? 'bg-sport-green text-sport-navy' 
+                              ? 'bg-[#A3E635] text-[#064E3B] hover:bg-[#BEF264]' 
                               : 'bg-sport-navy dark:bg-sport-navy-light text-white hover:bg-sport-navy-light'
                           } disabled:opacity-40 disabled:cursor-not-allowed`}
                         >
-                          {isCurrent ? 'Tier Aktif' : isDowngradeOrCurrent ? 'Tingkatan Aktif' : 'Aktifkan'}
+                          {isCurrent ? 'Perpanjang +1 Bulan' : isDowngradeOrCurrent ? 'Tingkatan di Bawah Aktif' : 'Aktifkan Paket'}
                         </button>
                       </div>
                     );
@@ -1211,6 +1512,7 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
                   onChange={(e) => {
                     const file = e.target.files?.[0];
                     if (file) {
+                      setProofFileName(file.name);
                       const reader = new FileReader();
                       reader.onloadend = () => {
                         setProofImage(reader.result as string);
@@ -1232,7 +1534,7 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
             <button
               onClick={handleUploadProofSubmit}
               disabled={!proofImage}
-              className="w-full py-2.5 bg-sport-green hover:bg-sport-green-bright text-sport-dark text-xs font-bold rounded-lg shadow-md cursor-pointer disabled:opacity-40"
+              className="w-full py-2.5 bg-[#A3E635] hover:bg-[#BEF264] text-[#064E3B] text-xs font-bold rounded-full shadow-sm cursor-pointer disabled:opacity-40"
             >
               Kirim Bukti Pembayaran
             </button>
@@ -1321,6 +1623,7 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
                           onChange={(e) => {
                             const file = e.target.files?.[0];
                             if (file) {
+                              setMembershipProofFileName(file.name);
                               const reader = new FileReader();
                               reader.onloadend = () => {
                                 setMembershipProofImage(reader.result as string);
@@ -1349,7 +1652,7 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
                   <button
                     type="submit"
                     disabled={!membershipPaymentMethod || !membershipProofImage || isUploadingMembership}
-                    className="w-full py-2.5 bg-sport-green hover:bg-sport-green-bright text-sport-dark text-xs font-bold rounded-lg shadow-md cursor-pointer disabled:opacity-40 transition-all flex items-center justify-center gap-2"
+                    className="w-full py-2.5 bg-[#A3E635] hover:bg-[#BEF264] text-[#064E3B] text-xs font-bold rounded-full shadow-sm cursor-pointer disabled:opacity-40 transition-all flex items-center justify-center gap-2"
                   >
                     {isUploadingMembership ? 'Mengirim...' : 'Kirim Bukti & Daftar Membership'}
                   </button>
@@ -1454,12 +1757,24 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
               {/* Billing Summary Box */}
               <div className="bg-gray-50/50 dark:bg-sport-dark/20 p-4 rounded-2xl border border-gray-150 dark:border-gray-850 space-y-2">
                 <div className="flex justify-between text-xs text-gray-500">
-                  <span>Subtotal</span>
+                  <span>Harga Normal</span>
                   <span className="font-mono">Rp {selectedBookingForReceipt.totalAmount.toLocaleString('id-ID')}</span>
                 </div>
-                {selectedBookingForReceipt.discountAmount > 0 && (
+                {(selectedBookingForReceipt.membershipDiscountAmount || 0) > 0 && (
+                  <div className="flex justify-between text-xs text-emerald-700">
+                    <span>Diskon Membership</span>
+                    <span className="font-mono">-Rp {(selectedBookingForReceipt.membershipDiscountAmount || 0).toLocaleString('id-ID')}</span>
+                  </div>
+                )}
+                {(selectedBookingForReceipt.voucherDiscountAmount || 0) > 0 && (
+                  <div className="flex justify-between text-xs text-emerald-700">
+                    <span>Diskon Voucher {selectedBookingForReceipt.voucherCodeUsed ? `(${selectedBookingForReceipt.voucherCodeUsed})` : ''}</span>
+                    <span className="font-mono">-Rp {(selectedBookingForReceipt.voucherDiscountAmount || 0).toLocaleString('id-ID')}</span>
+                  </div>
+                )}
+                {!(selectedBookingForReceipt.membershipDiscountAmount || selectedBookingForReceipt.voucherDiscountAmount) && selectedBookingForReceipt.discountAmount > 0 && (
                   <div className="flex justify-between text-xs text-red-500">
-                    <span>Diskon Voucher</span>
+                    <span>Diskon / Voucher</span>
                     <span className="font-mono">-Rp {selectedBookingForReceipt.discountAmount.toLocaleString('id-ID')}</span>
                   </div>
                 )}
@@ -1469,10 +1784,16 @@ export default function DashboardUser({ user, onNavigate, onUpdateUser, onLogout
                     Rp {selectedBookingForReceipt.finalAmount.toLocaleString('id-ID')}
                   </span>
                 </div>
+                {typeof selectedBookingForReceipt.pointsAwarded === 'number' && selectedBookingForReceipt.pointsAwarded > 0 && (
+                  <div className="flex justify-between text-[11px] text-[#0F766E] font-bold pt-1">
+                    <span>Poin Reward Diterima</span>
+                    <span className="font-mono">+{selectedBookingForReceipt.pointsAwarded} pts</span>
+                  </div>
+                )}
               </div>
 
               {/* Simulated High-Tech QR Code */}
-              {(selectedBookingForReceipt.status === 'dikonfirmasi' || selectedBookingForReceipt.status === 'selesai' || selectedBookingForReceipt.status === 'booking_diproses' || selectedBookingForReceipt.status === 'booking_selesai') ? (
+              {(selectedBookingForReceipt.status === 'dikonfirmasi' || selectedBookingForReceipt.status === 'selesai' || selectedBookingForReceipt.status === 'booking_diproses' || selectedBookingForReceipt.status === 'booking_selesai' || selectedBookingForReceipt.status === 'pembayaran_diterima') ? (
                 <div className="flex flex-col items-center gap-2 pt-1">
                   <div className="p-3 bg-white rounded-2xl border border-gray-250 shadow-sm flex flex-col items-center gap-1.5">
                     <div className="w-32 h-32 bg-gray-950 relative flex items-center justify-center rounded-xl overflow-hidden">

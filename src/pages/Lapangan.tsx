@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
-import { Star, Eye, Video, CheckCircle, HelpCircle, Heart, Share2, Sparkles, MessageSquare, Plus } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Star, Eye, CheckCircle2, Heart, MessageSquare, Plus, X, Calendar } from 'lucide-react';
 import { Court, Review, UserProfile } from '../types';
 import { API } from '../api';
 
@@ -18,17 +18,42 @@ interface LapanganProps {
 export default function Lapangan({ courts, user, onBookingTrigger, onNavigate }: LapanganProps) {
   const [activeCourt, setActiveCourt] = useState<Court | null>(null);
   const [reviews, setReviews] = useState<Review[]>([]);
-  
-  // Review inputs
+  const [todayAvailability, setTodayAvailability] = useState<Record<string, number>>({});
   const [newRating, setNewRating] = useState(5);
   const [newReviewText, setNewReviewText] = useState('');
-  const [reviewPosted, setReviewPosted] = useState(false);
+  const [reviewNotice, setReviewNotice] = useState<string>('');
 
-  // Favorites state
   const [favorites, setFavorites] = useState<string[]>(() => {
     const saved = localStorage.getItem('utm_fav_courts');
     return saved ? JSON.parse(saved) : [];
   });
+
+  const today = useMemo(() => new Date().toISOString().split('T')[0], []);
+
+  useEffect(() => {
+    if (courts.length === 0) return;
+    let active = true;
+    Promise.all(
+      courts.map(async (c) => {
+        try {
+          const slots = await API.getSchedules(c.id, today);
+          return [c.id, Array.isArray(slots) ? slots.filter((s) => s.status === 'tersedia').length : 0] as const;
+        } catch {
+          return [c.id, -1] as const;
+        }
+      })
+    ).then((entries) => {
+      if (!active) return;
+      const map: Record<string, number> = {};
+      entries.forEach(([id, count]) => {
+        map[id] = count;
+      });
+      setTodayAvailability(map);
+    });
+    return () => {
+      active = false;
+    };
+  }, [courts, today]);
 
   useEffect(() => {
     if (activeCourt) {
@@ -40,18 +65,15 @@ export default function Lapangan({ courts, user, onBookingTrigger, onNavigate }:
 
   const toggleFavorite = (courtId: string) => {
     const updated = favorites.includes(courtId)
-      ? favorites.filter(id => id !== courtId)
+      ? favorites.filter((id) => id !== courtId)
       : [...favorites, courtId];
     setFavorites(updated);
     localStorage.setItem('utm_fav_courts', JSON.stringify(updated));
   };
 
-  const filteredCourts = courts;
-
   const handlePostReview = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) {
-      alert('Silakan login terlebih dahulu untuk memberikan ulasan');
+    if (!user || !activeCourt) {
       onNavigate('login');
       return;
     }
@@ -59,258 +81,280 @@ export default function Lapangan({ courts, user, onBookingTrigger, onNavigate }:
 
     const reviewObj: Review = {
       id: `rev-${Date.now()}`,
-      courtId: activeCourt!.id,
+      courtId: activeCourt.id,
       userId: user.id,
       userName: user.name,
       userPhoto: user.photoUrl,
       rating: newRating,
-      reviewText: newReviewText,
+      reviewText: newReviewText.trim(),
       createdAt: new Date().toISOString()
     };
 
     try {
       const saved = await API.createReview(reviewObj);
-      setReviews(prev => [saved, ...prev]);
+      setReviews((prev) => [saved, ...prev]);
       setNewReviewText('');
-      setReviewPosted(true);
-      setTimeout(() => setReviewPosted(false), 3000);
-      
-      // Update local court statistics in-state
-      activeCourt!.reviewsCount += 1;
-      // recalculate rating
-      const sum = [saved, ...reviews].reduce((acc, r) => acc + r.rating, 0);
-      activeCourt!.rating = parseFloat((sum / ([saved, ...reviews].length)).toFixed(1));
-
+      setReviewNotice('Terima kasih, ulasan Anda telah ditambahkan.');
+      setTimeout(() => setReviewNotice(''), 3000);
     } catch (err) {
       console.error(err);
     }
   };
 
   return (
-    <div className="font-sans py-12 bg-gray-50 dark:bg-sport-dark text-gray-800 dark:text-gray-100 min-h-screen transition-colors duration-300">
+    <div className="font-sans py-12 sm:py-16 bg-[#F8FAFC] text-[#1E293B] min-h-screen">
       <div className="responsive-container">
-        
-        {/* Header */}
-        <div className="text-center max-w-2xl mx-auto mb-10 flex flex-col gap-2">
-          <span className="text-xs font-bold text-sport-green tracking-widest uppercase">Arena Olahraga UTM</span>
-          <h2 className="text-3xl font-extrabold text-gray-900 dark:text-white tracking-tight">Katalog Lapangan Olahraga</h2>
-          <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-            Pilihlah lapangan dengan fasilitas terbaik. Tekan tombol detail untuk meninjau rating, review, dan info spesifikasi lapangan.
+        <div className="max-w-2xl mb-12">
+          <p className="text-xs font-semibold tracking-[0.14em] uppercase text-[#0F766E]">
+            Katalog Arena
+          </p>
+          <h1 className="text-3xl sm:text-4xl font-extrabold text-[#1E293B] tracking-tight mt-2 text-balance">
+            Pilihan Lapangan Futsal
+          </h1>
+          <p className="text-sm sm:text-base text-[#475569] mt-2 leading-relaxed">
+            Bandingkan jenis permukaan lantai, ukuran lapangan, fasilitas penunjang, dan ulasan pemain sebelum memesan.
           </p>
         </div>
 
-
-
-        {/* Courts Grid */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
-          {filteredCourts.map((court) => {
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-7 items-stretch">
+          {courts.map((court) => {
             const isFav = favorites.includes(court.id);
-            return (
-              <div 
-                key={court.id}
-                className="bg-white dark:bg-sport-slate rounded-2xl overflow-hidden border border-gray-100 dark:border-gray-800 shadow-md hover:shadow-xl hover:-translate-y-1.5 transition-all duration-300 flex flex-col h-full group"
-              >
-                {/* Image & Badges */}
-                <div className="relative h-56 shrink-0 overflow-hidden">
-                  <img 
-                    src={court.image} 
-                    alt={court.name} 
-                    className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-700"
-                  />
-                  <div className="absolute top-4 left-4 bg-sport-navy text-white text-[10px] font-bold px-3 py-1 rounded-full uppercase tracking-wider shadow-md">
-                    {court.category.toUpperCase()}
-                  </div>
-                  
-                  {/* Favorite toggle */}
-                  <button
-                    onClick={() => toggleFavorite(court.id)}
-                    className="absolute top-4 right-4 p-2 bg-white/90 dark:bg-sport-slate/90 hover:bg-white dark:hover:bg-sport-slate text-red-500 rounded-full shadow-md hover:scale-110 active:scale-95 transition-all cursor-pointer"
-                  >
-                    <Heart className={`w-4 h-4 ${isFav ? 'fill-red-500' : ''}`} />
-                  </button>
+            const openToday = todayAvailability[court.id];
+            const isAvailable = court.status === 'aktif' && (openToday === undefined || openToday > 0);
+            const statusLabel =
+              court.status !== 'aktif'
+                ? 'Sedang perawatan'
+                : openToday === undefined
+                  ? 'Memeriksa jadwal...'
+                  : openToday > 0
+                    ? `Tersedia · ${openToday} slot hari ini`
+                    : 'Penuh hari ini';
 
-                  <div className="absolute bottom-3 left-3 bg-black/60 backdrop-blur-md text-white text-[11px] font-bold px-2.5 py-1 rounded-lg flex items-center gap-1 shadow-sm">
-                    <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-500" /> {court.rating} ({court.reviewsCount} Ulasan)
+            return (
+              <article
+                key={court.id}
+                className="bg-white rounded-[16px] overflow-hidden border border-[#E2E8F0] hover:border-[#0F766E]/40 hover:shadow-lg transition-all duration-200 flex flex-col h-full group"
+              >
+                <div className="relative h-56 shrink-0 overflow-hidden bg-[#064E3B]/10">
+                  <img
+                    src={court.image}
+                    alt={court.name}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#1E293B]/65 via-transparent to-transparent" />
+                  <button
+                    type="button"
+                    aria-label={isFav ? 'Hapus dari favorit' : 'Simpan ke favorit'}
+                    onClick={() => toggleFavorite(court.id)}
+                    className="absolute top-3.5 right-3.5 w-9 h-9 bg-white/95 hover:bg-white rounded-full shadow-sm flex items-center justify-center transition-transform hover:scale-105 cursor-pointer"
+                  >
+                    <Heart className={`w-4 h-4 ${isFav ? 'fill-red-500 text-red-500' : 'text-[#475569]'}`} />
+                  </button>
+                  <div className="absolute bottom-3.5 left-4 right-4 flex items-center justify-between text-xs text-white font-medium">
+                    <span>{court.courtType} · {court.size}</span>
+                    <span className="inline-flex items-center gap-1 tabular-nums">
+                      <Star className="w-3.5 h-3.5 text-[#A3E635] fill-[#A3E635]" />
+                      {court.rating} ({court.reviewsCount})
+                    </span>
                   </div>
                 </div>
 
-                {/* Body Content */}
-                <div className="p-5 flex-1 flex flex-col justify-between">
-                  <div>
-                    <h3 className="font-bold text-lg text-gray-900 dark:text-white leading-snug group-hover:text-sport-green transition-colors">
-                      {court.name}
-                    </h3>
-                    <p className="text-xs font-mono text-gray-400 dark:text-gray-500 mt-1 uppercase">Tipe: {court.courtType} | Dimensi: {court.size}</p>
-                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-3 line-clamp-3 leading-relaxed">
+                <div className="p-6 flex-1 flex flex-col justify-between gap-5">
+                  <div className="flex flex-col gap-3">
+                    <div className="flex items-center gap-1.5 text-xs font-medium">
+                      <CheckCircle2
+                        className={`w-4 h-4 shrink-0 ${isAvailable ? 'text-[#0F766E]' : 'text-amber-600'}`}
+                      />
+                      <span className={isAvailable ? 'text-[#0F766E]' : 'text-amber-700'}>{statusLabel}</span>
+                    </div>
+
+                    <h2 className="font-bold text-lg text-[#1E293B] leading-snug">{court.name}</h2>
+
+                    <p className="text-sm text-[#475569] line-clamp-3 leading-relaxed">
                       {court.description}
                     </p>
-                    
-                    {/* Facility Tags (Top 4) */}
-                    <div className="flex flex-wrap gap-1.5 mt-4">
-                      {court.facilities.slice(0, 4).map((f, i) => (
-                        <span key={i} className="text-[10px] bg-gray-100 dark:bg-sport-dark text-gray-500 dark:text-gray-400 px-2 py-0.5 rounded-full border border-gray-100 dark:border-gray-800">
-                          ✓ {f}
-                        </span>
-                      ))}
-                      {court.facilities.length > 4 && (
-                        <span className="text-[10px] bg-sport-navy/5 text-sport-navy dark:bg-sport-green/10 dark:text-sport-green px-2 py-0.5 rounded-full font-bold">
-                          +{court.facilities.length - 4} Lebih
-                        </span>
-                      )}
-                    </div>
+
+                    <p className="text-xs text-[#64748B] leading-relaxed">
+                      {court.facilities.slice(0, 6).join(' · ')}
+                      {court.facilities.length > 6 ? ` · +${court.facilities.length - 6} lainnya` : ''}
+                    </p>
                   </div>
 
-                  {/* Pricing and Action Footer */}
-                  <div className="border-t border-gray-100 dark:border-gray-800 mt-5 pt-4 flex items-center justify-between">
+                  <div className="border-t border-[#E2E8F0] pt-4 flex items-center justify-between gap-2">
                     <div>
-                      <span className="text-[10px] text-gray-400 dark:text-gray-500 block">Tarif Sewa</span>
-                      <span className="text-lg font-extrabold text-sport-navy dark:text-sport-green-bright font-mono">
-                        Rp {court.price.toLocaleString('id-ID')}/Jam
+                      <span className="text-xs text-[#64748B] block">Harga sewa</span>
+                      <span className="text-lg font-extrabold text-[#064E3B] font-mono tabular-nums">
+                        Rp {court.price.toLocaleString('id-ID')}
+                        <span className="text-xs font-sans font-normal text-[#64748B]">/jam</span>
                       </span>
                     </div>
-                    <div className="flex gap-2">
+
+                    <div className="flex items-center gap-2 shrink-0">
                       <button
+                        type="button"
                         onClick={() => setActiveCourt(court)}
-                        className="px-3 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg text-xs font-bold transition-all cursor-pointer"
-                        title="Tinjau Detail"
+                        aria-label={`Detail ${court.name}`}
+                        className="w-10 h-10 rounded-full border border-[#E2E8F0] hover:border-[#064E3B] text-[#1E293B] flex items-center justify-center transition-colors cursor-pointer"
                       >
-                        <Eye className="w-4.5 h-4.5" />
+                        <Eye className="w-4 h-4" />
                       </button>
                       <button
+                        type="button"
                         onClick={() => onBookingTrigger(court)}
-                        className="px-4 py-2 bg-sport-green hover:bg-sport-green-bright text-sport-dark text-xs font-extrabold rounded-lg hover:scale-105 active:scale-95 transition-all shadow-md cursor-pointer"
+                        className="px-5 py-2.5 rounded-full bg-[#A3E635] hover:bg-[#BEF264] text-[#064E3B] text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap"
                       >
-                        Sewa
+                        Booking
                       </button>
                     </div>
                   </div>
                 </div>
-              </div>
+              </article>
             );
           })}
         </div>
 
-        {/* 360 & Review Details Modal overlay */}
+        {/* Court Details & Reviews Modal */}
         {activeCourt && (
-          <div className="fixed inset-0 bg-black/65 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-5 overflow-y-auto animate-in fade-in duration-250">
-            <div className="bg-white dark:bg-sport-slate rounded-2xl w-full max-w-4xl max-h-[90vh] overflow-y-auto shadow-2xl border border-gray-100 dark:border-gray-800 flex flex-col">
-              
-              {/* Header */}
-              <div className="px-5 py-4 border-b border-gray-100 dark:border-gray-800 flex justify-between items-center bg-gray-50 dark:bg-sport-dark/55">
+          <div className="fixed inset-0 bg-[#1E293B]/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 overflow-y-auto">
+            <div className="bg-white rounded-[16px] w-full max-w-4xl max-h-[90vh] overflow-y-auto shadow-2xl border border-[#E2E8F0] flex flex-col">
+              <div className="px-6 py-4 border-b border-[#E2E8F0] flex justify-between items-center">
                 <div>
-                  <span className="text-[10px] bg-sport-navy text-white px-2 py-0.5 rounded-full uppercase font-bold tracking-wider">{activeCourt.category}</span>
-                  <h3 className="font-extrabold text-lg sm:text-xl text-gray-900 dark:text-white mt-1">{activeCourt.name}</h3>
+                  <p className="text-xs font-medium text-[#0F766E]">
+                    {activeCourt.courtType} · {activeCourt.size}
+                  </p>
+                  <h3 className="font-bold text-xl text-[#1E293B] mt-0.5">{activeCourt.name}</h3>
                 </div>
-                <button 
+                <button
+                  type="button"
                   onClick={() => {
                     setActiveCourt(null);
                     setReviews([]);
                   }}
-                  className="p-1.5 hover:bg-gray-200 dark:hover:bg-gray-800 rounded-full transition-colors cursor-pointer text-gray-500"
+                  aria-label="Tutup detail"
+                  className="p-2 hover:bg-[#F1F5F9] rounded-full transition-colors cursor-pointer text-[#64748B]"
                 >
-                  ✕
+                  <X className="w-5 h-5" />
                 </button>
               </div>
 
-              {/* Grid content */}
-              <div className="p-5 grid grid-cols-1 md:grid-cols-2 gap-6 overflow-y-auto">
-                {/* Left pane: Image only */}
-                <div className="flex flex-col gap-4">
-                  {/* Photo representation */}
-                  <div className="h-64 md:h-80 rounded-xl overflow-hidden relative shadow-lg">
-                    <img src={activeCourt.image} alt={activeCourt.name} className="w-full h-full object-cover" />
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-black/10 to-transparent flex items-end p-4">
-                      <span className="text-white text-xs font-bold font-mono uppercase bg-sport-navy/80 backdrop-blur-md px-3 py-1.5 rounded-lg border border-white/20">
-                        Dimensi Lapangan: {activeCourt.size}
-                      </span>
-                    </div>
-                  </div>
+              <div className="p-6 grid grid-cols-1 md:grid-cols-2 gap-6 overflow-y-auto">
+                <div className="h-64 md:h-full min-h-[260px] rounded-[12px] overflow-hidden bg-[#064E3B]/10">
+                  <img
+                    src={activeCourt.image}
+                    alt={activeCourt.name}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
                 </div>
 
-                {/* Right pane: Description, Facilities checklist, Reviews */}
                 <div className="flex flex-col gap-5">
                   <div>
-                    <h4 className="text-sm font-bold text-gray-900 dark:text-white mb-1.5">Deskripsi Lapangan</h4>
-                    <p className="text-xs leading-relaxed text-gray-500 dark:text-gray-400">{activeCourt.description}</p>
+                    <h4 className="text-sm font-bold text-[#1E293B] mb-1.5">Deskripsi</h4>
+                    <p className="text-sm leading-relaxed text-[#475569]">{activeCourt.description}</p>
                   </div>
 
                   <div>
-                    <h4 className="text-sm font-bold text-gray-900 dark:text-white mb-2">Fasilitas Penunjang Tersedia</h4>
+                    <h4 className="text-sm font-bold text-[#1E293B] mb-2">Fasilitas Tersedia</h4>
                     <div className="grid grid-cols-2 gap-2">
                       {activeCourt.facilities.map((fac, idx) => (
-                        <div key={idx} className="flex gap-2 items-center text-xs text-gray-600 dark:text-gray-300">
-                          <CheckCircle className="w-4 h-4 text-sport-green shrink-0" />
+                        <div key={idx} className="flex gap-2 items-center text-xs sm:text-sm text-[#334155]">
+                          <CheckCircle2 className="w-4 h-4 text-[#0F766E] shrink-0" />
                           <span>{fac}</span>
                         </div>
                       ))}
                     </div>
                   </div>
 
-                  {/* Reviews list */}
-                  <div className="border-t border-gray-100 dark:border-gray-800 pt-4">
-                    <h4 className="text-sm font-bold text-gray-900 dark:text-white flex items-center gap-1.5 mb-3.5">
-                      <MessageSquare className="w-4.5 h-4.5 text-sport-green" /> Ulasan Pengguna ({reviews.length})
+                  <div className="border-t border-[#E2E8F0] pt-4">
+                    <h4 className="text-sm font-bold text-[#1E293B] flex items-center gap-1.5 mb-3">
+                      <MessageSquare className="w-4 h-4 text-[#0F766E]" />
+                      Ulasan Pemain ({reviews.length})
                     </h4>
 
-                    {/* Write Review Form */}
                     {user ? (
-                      <form onSubmit={handlePostReview} className="mb-5 p-3.5 bg-gray-50 dark:bg-sport-dark rounded-xl border border-gray-200/60 dark:border-gray-800/80 flex flex-col gap-3">
+                      <form onSubmit={handlePostReview} className="mb-4 p-4 bg-[#F8FAFC] rounded-xl border border-[#E2E8F0] flex flex-col gap-3">
                         <div className="flex justify-between items-center">
-                          <span className="text-xs font-bold text-gray-800 dark:text-gray-200">Beri Ulasan &amp; Rating:</span>
+                          <span className="text-xs font-semibold text-[#1E293B]">Tulis ulasan</span>
                           <div className="flex gap-1">
                             {[1, 2, 3, 4, 5].map((star) => (
                               <button
                                 key={star}
                                 type="button"
                                 onClick={() => setNewRating(star)}
-                                className="p-0.5 focus:outline-none cursor-pointer"
+                                className="p-0.5 cursor-pointer"
                               >
-                                <Star className={`w-4.5 h-4.5 ${star <= newRating ? 'text-amber-500 fill-amber-500' : 'text-gray-300 dark:text-gray-700'}`} />
+                                <Star
+                                  className={`w-4 h-4 ${
+                                    star <= newRating ? 'text-amber-500 fill-amber-500' : 'text-[#CBD5E1]'
+                                  }`}
+                                />
                               </button>
                             ))}
                           </div>
                         </div>
-
                         <textarea
-                          placeholder="Ceritakan pengalaman Anda bermain di lapangan ini..."
+                          rows={2}
+                          required
+                          placeholder="Bagikan pengalaman bermain Anda..."
                           value={newReviewText}
                           onChange={(e) => setNewReviewText(e.target.value)}
-                          required
-                          className="w-full h-16 bg-white dark:bg-sport-slate border border-gray-200 dark:border-gray-700 rounded-lg p-2.5 text-xs focus:outline-none focus:border-sport-navy text-gray-800 dark:text-white"
-                        ></textarea>
-
-                        <button 
+                          className="w-full bg-white border border-[#E2E8F0] rounded-lg p-2.5 text-xs focus:outline-none focus:border-[#0F766E]"
+                        />
+                        <button
                           type="submit"
-                          className="px-4 py-2 bg-sport-navy dark:bg-sport-navy-light text-white font-bold text-xs rounded-lg self-end hover:bg-sport-navy-light cursor-pointer shadow-md flex items-center gap-1 hover:scale-105 transition-all"
+                          className="px-4 py-2 bg-[#064E3B] text-white font-semibold text-xs rounded-full self-end hover:bg-[#0F766E] transition-colors cursor-pointer inline-flex items-center gap-1"
                         >
-                          <Plus className="w-3.5 h-3.5" /> Kirim Review
+                          <Plus className="w-3.5 h-3.5" />
+                          Kirim Ulasan
                         </button>
-
-                        {reviewPosted && <span className="text-[10px] text-sport-green font-bold text-center">Terima kasih! Ulasan Anda telah diposkan.</span>}
+                        {reviewNotice && (
+                          <span className="text-xs text-[#0F766E] font-medium">{reviewNotice}</span>
+                        )}
                       </form>
                     ) : (
-                      <div className="p-3 bg-sport-navy/5 text-center text-xs text-gray-500 dark:text-gray-400 rounded-xl mb-4">
-                        Silakan <button onClick={() => { setActiveCourt(null); onNavigate('login'); }} className="text-sport-navy dark:text-sport-green font-bold hover:underline cursor-pointer">login</button> terlebih dahulu untuk membagikan ulasan Anda.
-                      </div>
+                      <p className="text-xs text-[#64748B] mb-4">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveCourt(null);
+                            onNavigate('login');
+                          }}
+                          className="text-[#0F766E] font-semibold hover:underline cursor-pointer"
+                        >
+                          Masuk
+                        </button>{' '}
+                        untuk menulis ulasan lapangan ini.
+                      </p>
                     )}
 
-                    <div className="space-y-3 max-h-48 overflow-y-auto pr-1">
+                    <div className="space-y-3 max-h-44 overflow-y-auto pr-1">
                       {reviews.length === 0 ? (
-                        <p className="text-xs text-gray-400 dark:text-gray-500 text-center py-4">Belum ada ulasan untuk lapangan ini.</p>
+                        <p className="text-xs text-[#64748B] text-center py-4">Belum ada ulasan.</p>
                       ) : (
                         reviews.map((r) => (
-                          <div key={r.id} className="p-3 bg-gray-50 dark:bg-sport-dark/40 rounded-xl border border-gray-100 dark:border-gray-800 flex gap-2.5 items-start">
-                            <img src={r.userPhoto} alt={r.userName} className="w-8 h-8 rounded-full object-cover border-2 border-gray-200 dark:border-gray-800 shrink-0" />
+                          <div key={r.id} className="p-3 bg-[#F8FAFC] rounded-xl border border-[#E2E8F0] flex gap-2.5 items-start">
+                            {r.userPhoto ? (
+                              <img
+                                src={r.userPhoto}
+                                alt={r.userName}
+                                referrerPolicy="no-referrer"
+                                className="w-8 h-8 rounded-full object-cover shrink-0"
+                              />
+                            ) : (
+                              <div className="w-8 h-8 rounded-full bg-[#064E3B] text-[#A3E635] text-xs font-bold flex items-center justify-center shrink-0">
+                                {r.userName.charAt(0).toUpperCase()}
+                              </div>
+                            )}
                             <div className="flex-1 min-w-0">
                               <div className="flex justify-between items-center">
-                                <h5 className="text-xs font-bold text-gray-800 dark:text-white truncate">{r.userName}</h5>
-                                <div className="flex items-center gap-0.5 shrink-0">
+                                <span className="text-xs font-semibold text-[#1E293B] truncate">{r.userName}</span>
+                                <span className="text-[11px] font-mono text-[#475569] inline-flex items-center gap-0.5 tabular-nums">
                                   <Star className="w-3 h-3 text-amber-500 fill-amber-500" />
-                                  <span className="text-[10px] font-bold text-gray-700 dark:text-gray-300 font-mono">{r.rating}</span>
-                                </div>
+                                  {r.rating}
+                                </span>
                               </div>
-                              <p className="text-xs text-gray-500 dark:text-gray-400 leading-normal mt-1">{r.reviewText}</p>
-                              <span className="text-[9px] text-gray-400 font-mono block mt-1.5">{new Date(r.createdAt).toLocaleDateString('id-ID')}</span>
+                              <p className="text-xs text-[#475569] mt-1 leading-relaxed">{r.reviewText}</p>
                             </div>
                           </div>
                         ))
@@ -320,30 +364,30 @@ export default function Lapangan({ courts, user, onBookingTrigger, onNavigate }:
                 </div>
               </div>
 
-              {/* Footer pricing & final CTA */}
-              <div className="p-5 border-t border-gray-100 dark:border-gray-800 bg-gray-50 dark:bg-sport-dark/55 flex justify-between items-center">
+              <div className="px-6 py-4 border-t border-[#E2E8F0] bg-[#F8FAFC] flex justify-between items-center">
                 <div>
-                  <span className="text-[10px] text-gray-400 dark:text-gray-500 block">Tarif Sewa</span>
-                  <span className="text-lg font-extrabold text-sport-navy dark:text-sport-green font-mono">
-                    Rp {activeCourt.price.toLocaleString('id-ID')} <span className="text-xs text-gray-400 font-normal">/ Jam</span>
+                  <span className="text-xs text-[#64748B] block">Harga sewa</span>
+                  <span className="text-lg font-extrabold text-[#064E3B] font-mono tabular-nums">
+                    Rp {activeCourt.price.toLocaleString('id-ID')}
+                    <span className="text-xs font-sans font-normal text-[#64748B]">/jam</span>
                   </span>
                 </div>
                 <button
+                  type="button"
                   onClick={() => {
                     const court = activeCourt;
                     setActiveCourt(null);
                     onBookingTrigger(court);
                   }}
-                  className="px-6 py-3 bg-sport-green hover:bg-sport-green-bright text-sport-dark font-bold text-sm rounded-xl shadow-lg hover:scale-105 active:scale-95 transition-all cursor-pointer flex items-center gap-1.5"
+                  className="px-6 py-3 rounded-full bg-[#A3E635] hover:bg-[#BEF264] text-[#064E3B] font-bold text-sm transition-colors cursor-pointer inline-flex items-center gap-2"
                 >
-                  <Sparkles className="w-4.5 h-4.5" /> Booking Sekarang
+                  <Calendar className="w-4 h-4" />
+                  Booking Sekarang
                 </button>
               </div>
-
             </div>
           </div>
         )}
-
       </div>
     </div>
   );

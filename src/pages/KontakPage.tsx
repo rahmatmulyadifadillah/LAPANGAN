@@ -155,7 +155,7 @@ export default function KontakPage() {
             <button
               type="submit"
               disabled={submitting}
-              className="w-full py-3.5 bg-sport-green hover:bg-sport-green-bright text-sport-dark font-extrabold text-xs sm:text-sm rounded-xl shadow-lg hover:scale-[1.01] active:scale-95 transition-all cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-40"
+              className="w-full py-3.5 bg-[#A3E635] hover:bg-[#BEF264] text-[#064E3B] font-bold text-xs sm:text-sm rounded-full shadow-md transition-all cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-40"
             >
               <Send className="w-4 h-4" /> {submitting ? 'Mengirim...' : 'Kirim Lewat WhatsApp'}
             </button>
